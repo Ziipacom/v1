@@ -123,7 +123,7 @@ def test_health(client, monkeypatch):
     result = client.get('/api/health')
     assert result.status_code == 200
     assert result.json() == {'database':'connected','redis':'connected','media_storage':'local','email':'demo','environment':'test',
-                             'renderer': {'enabled': False, 'worker_ready': False, 'can_render': False}}
+                             'renderer': {'enabled': False, 'worker_ready': False, 'can_render': False, 'can_remix': False}}
 
 
 def register_creator(client, email='creator@example.com'):
