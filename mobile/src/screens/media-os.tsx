@@ -102,12 +102,7 @@ type Mutate = (
   body?: unknown,
 ) => Promise<boolean>;
 type WorkspaceTab = MediaOSTab | "Agent";
-const tabs: (WorkspaceTab | "Agent OS")[] = [
-  "Overview",
-  "Library",
-  "Agent OS",
-  "Insights",
-];
+const tabs = ["Overview", "Library", "Work OS", "Insights"] as const;
 const desktopTitles: Record<WorkspaceTab, { title: string; detail: string }> = {
   Overview: {
     title: "Workspace",
@@ -410,7 +405,7 @@ export function MediaOSScreen({
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<WorkspaceTab>(route.params?.tab || "Overview");
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const [workMenuOpen, setWorkMenuOpen] = useState(false);
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -480,7 +475,7 @@ export function MediaOSScreen({
   useEffect(() => {
     if (!focused) {
       setToolsOpen(false);
-      setAgentMenuOpen(false);
+      setWorkMenuOpen(false);
     }
   }, [focused]);
   const mutationLock = useRef(false);
@@ -705,7 +700,7 @@ export function MediaOSScreen({
   };
   const closeTools = () => {
     dictation.cancel();
-    setAgentMenuOpen(false);
+    setWorkMenuOpen(false);
     setToolsOpen(false);
   };
   const selectToolTab = (next: WorkspaceTab) => {
@@ -1200,84 +1195,69 @@ export function MediaOSScreen({
               {dictation.error}
             </Text>
           ) : null}
-          <View
+          <ScrollView
             testID="media-os-tabs"
             accessibilityLabel="Workspace sections"
-            style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ flexGrow: 1, gap: 4 }}
           >
-            {tabs.map((value) => (
-              <View
-                key={value}
-                style={{
-                  flexBasis: desktop ? "22%" : "47%",
-                  flexGrow: 1,
-                  minWidth: 0,
-                }}
-              >
-                {value === "Agent OS" ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Agent OS"
-                    aria-expanded={agentMenuOpen}
-                    aria-controls={agentMenuOpen ? "agent-os-menu" : undefined}
-                    accessibilityState={{
-                      expanded: agentMenuOpen,
-                      selected: isAgentOSTab(tab),
-                    }}
-                    onPress={() => setAgentMenuOpen((open) => !open)}
+            {tabs.map((value) => {
+              const grouped = value === "Work OS";
+              const selected = grouped ? isAgentOSTab(tab) : value === tab;
+              const Chevron = workMenuOpen ? ChevronUp : ChevronDown;
+              return (
+                <Pressable
+                  key={value}
+                  accessibilityRole="button"
+                  accessibilityLabel={value}
+                  aria-controls={grouped && workMenuOpen ? "work-os-menu" : undefined}
+                  accessibilityState={{
+                    expanded: grouped ? workMenuOpen : undefined,
+                    selected,
+                  }}
+                  onPress={() => {
+                    if (value === "Work OS") setWorkMenuOpen((open) => !open);
+                    else selectToolTab(value);
+                  }}
+                  style={{
+                    flexGrow: 1,
+                    flexShrink: 0,
+                    minHeight: 44,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 2,
+                    paddingHorizontal: 6,
+                    paddingVertical: 8,
+                    borderRadius: desktop ? 7 : 22,
+                    borderWidth: 1,
+                    borderColor: selected ? color.purple : color.border,
+                    backgroundColor: selected ? color.purple : color.panel,
+                  }}
+                >
+                  <Text
+                    numberOfLines={1}
                     style={{
-                      minHeight: desktop ? 34 : 42,
-                      justifyContent: "space-between",
-                      paddingHorizontal: desktop ? 12 : 15,
-                      paddingVertical: desktop ? 8 : 10,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 8,
-                      borderRadius: desktop ? 7 : 22,
-                      borderWidth: 1,
-                      borderColor: isAgentOSTab(tab)
-                        ? color.purple
-                        : color.border,
-                      backgroundColor: isAgentOSTab(tab)
-                        ? color.purple
-                        : color.panel,
+                      fontFamily: font.medium,
+                      fontSize: 13,
+                      color: selected ? color.onAccent : color.text,
                     }}
                   >
-                    <Text
-                      style={{
-                        fontFamily: font.medium,
-                        fontSize: 13,
-                        color: isAgentOSTab(tab) ? color.onAccent : color.text,
-                      }}
-                    >
-                      Agent OS
-                    </Text>
-                    {agentMenuOpen ? (
-                      <ChevronUp
-                        size={14}
-                        color={isAgentOSTab(tab) ? color.onAccent : color.muted}
-                      />
-                    ) : (
-                      <ChevronDown
-                        size={14}
-                        color={isAgentOSTab(tab) ? color.onAccent : color.muted}
-                      />
-                    )}
-                  </Pressable>
-                ) : (
-                  <Pill
-                    title={value}
-                    active={tab === value}
-                    onPress={() => selectToolTab(value)}
-                  />
-                )}
-              </View>
-            ))}
-          </View>
-          {agentMenuOpen ? (
+                    {value}
+                  </Text>
+                  {grouped ? (
+                    <Chevron size={11} color={selected ? color.onAccent : color.muted} />
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          {workMenuOpen ? (
             <View
-              testID="agent-os-menu"
-              nativeID="agent-os-menu"
+              testID="work-os-menu"
+              nativeID="work-os-menu"
               style={{
                 padding: 6,
                 borderRadius: 12,
@@ -1293,7 +1273,7 @@ export function MediaOSScreen({
                 <Pressable
                   key={section.tab}
                   accessibilityRole="button"
-                  accessibilityLabel={`Agent OS ${section.label}`}
+                  accessibilityLabel={`Work OS ${section.label}`}
                   accessibilityState={{ selected: tab === section.tab }}
                   onPress={() => selectToolTab(section.tab)}
                   style={{

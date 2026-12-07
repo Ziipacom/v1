@@ -183,27 +183,26 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
   open().props.onPress();
   const shown = render();
   const sheet = shown.find((node) => node.type === "Sheet")!;
-  const grid = walk(sheet.props.children).find(
+  const tabRow = walk(sheet.props.children).find(
     (node) => node.props.testID === "media-os-tabs",
   )!;
-  const cells: UIElement[] = grid.props.children;
-  assert.equal(grid.props.style.flexWrap, "wrap");
+  const buttons: UIElement[] = tabRow.props.children;
+  assert.equal(tabRow.type, "ScrollView");
+  assert.equal(tabRow.props.horizontal, true);
   assert.deepEqual(
-    cells.map(
-      ({ props }) =>
-        props.children.props.title ?? props.children.props.accessibilityLabel,
-    ),
-    ["Overview", "Library", "Agent OS", "Insights"],
+    buttons.map(({ props }) => props.accessibilityLabel),
+    ["Overview", "Library", "Work OS", "Insights"],
   );
-  const phoneContentWidth = 320 - 44;
-  const bases = cells.map(
-    ({ props }) =>
-      (phoneContentWidth * Number.parseFloat(props.style.flexBasis)) / 100,
+  assert.ok(
+    buttons.every(({ props }) => props.style.flexShrink === 0 && props.style.minHeight >= 44),
   );
-  const gap = grid.props.style.gap;
-  assert.ok(bases[0] + bases[1] + gap <= phoneContentWidth);
-  assert.ok(bases[1] + bases[2] + bases[3] + 2 * gap > phoneContentWidth);
-  assert.ok(bases[2] + bases[3] + gap <= phoneContentWidth);
+  buttons[2].props.onPress();
+  assert.deepEqual(
+    walk(render().find((node) => node.props.testID === "work-os-menu")!.props.children)
+      .filter((node) => node.props.accessibilityRole === "button")
+      .map((node) => node.props.accessibilityLabel),
+    ["Work OS Agent", "Work OS Memory", "Work OS Assist", "Work OS Tasks"],
+  );
   assert.ok(
     walk(sheet.props.children).some(
       (node) => node.props.testID === "media-os-automation-chat",
@@ -215,7 +214,7 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
   open().props.onPress();
 
   render()
-    .find((node) => node.props.title === "Insights")!
+    .find((node) => node.props.accessibilityLabel === "Insights")!
     .props.onPress();
   assert.equal(open().props.accessibilityHint, "Current section Insights");
   assert.equal(open().props.accessibilityState.expanded, false);
