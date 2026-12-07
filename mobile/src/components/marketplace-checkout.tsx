@@ -216,8 +216,7 @@ export function MarketplaceCheckout({ listing }: { listing: Listing }) {
       }
     }
   }
-  if (listing.seller_id === session?.user.id)
-    return <Notice text="Manage this listing in Sell." />;
+  if (listing.seller_id === session?.user.id) return null;
   if (listing.kind !== "merchandise")
     return <Notice text="Digital purchases are unavailable." />;
   const methods = (["stripe", "paypal"] as const).filter((method) =>

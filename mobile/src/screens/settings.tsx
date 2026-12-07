@@ -632,6 +632,10 @@ const policies = {
         "The app keeps your session in secure device storage. The website uses a session cookie. The app may temporarily store files you select, record, or export. Your private media requires your session to open.",
       ],
       [
+        "Messages and feedback",
+        "Inbox messages are shared with the other participant. The Ziipa team can review feedback and messages reported by a participant. Your account export includes Inbox data.",
+      ],
+      [
         "Your choices",
         "You choose which device permissions to enable. Ziipa asks for confirmation before a public broadcast, and before publishing or relaying to a connected network.",
       ],

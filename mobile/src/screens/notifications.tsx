@@ -46,7 +46,6 @@ import {
   notificationPreferenceInput,
   notificationProviderReadiness,
   notificationRoot,
-  type NotificationCategory,
   type PushConfig,
   type PushDelivery,
   type PushDevice,
@@ -181,9 +180,9 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
   const [capability, setCapability] = useState<PushCapability | null>(null);
   const [devices, setDevices] = useState<PushDevice[]>([]);
   const [deliveries, setDeliveries] = useState<PushDelivery[]>([]);
-  const [enabled, setEnabled] = useState(false);
-  const [categories, setCategories] = useState<NotificationCategory[]>([]);
-  const [accountConsent, setAccountConsent] = useState(false);
+  const [{ enabled, categories }, setChoices] = useState<
+    Pick<PushPreferences, "enabled" | "categories">
+  >({ enabled: false, categories: [] });
   const [deviceConsent, setDeviceConsent] = useState(false);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -249,9 +248,7 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
       setDevices(installed);
       setDeliveries(receipts);
       setCapability(supported);
-      setEnabled(settings.enabled);
-      setCategories(settings.categories);
-      setAccountConsent(false);
+      setChoices({ enabled: settings.enabled, categories: settings.categories });
       setDeviceConsent(false);
     } catch (cause) {
       if (valid()) setError(notificationScreenError(cause, true));
@@ -285,7 +282,8 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
       enabled,
       categories,
       preferences.revision,
-      accountConsent,
+      // "Save & receive updates" is the explicit opt-in for the selected categories.
+      enabled,
     );
     const result = await creatorRequest<PushPreferences>(
       `${notificationRoot}/preferences`,
@@ -295,12 +293,10 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
     );
     if (!valid()) return;
     setPreferences(result);
-    setEnabled(result.enabled);
-    setCategories(result.categories);
-    setAccountConsent(false);
+    setChoices({ enabled: result.enabled, categories: result.categories });
     setMessage(
       result.enabled
-        ? "Preferences saved. Enable each device separately."
+        ? "Notification preferences saved."
         : "Account notifications are off.",
     );
   }
@@ -386,17 +382,16 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
         <Text style={[styles.heading, { fontSize: 19 }]}>Preferences</Text>
         <InfoTip
           title="Your notification choices"
-          content="Choose the updates Ziipa may send. Saving an opt-in requires your consent. Each device also needs its own registration and system permission; turning this account setting off does not change that system permission."
+          content="Choose the updates you want and tap Save & receive updates. Each device still needs its own registration and system permission."
         />
       </View>
       <Consent
         text="Account notifications"
         checked={enabled}
-        disabled={busy}
-        onPress={() => {
-          setEnabled(!enabled);
-          setAccountConsent(false);
-        }}
+        disabled={busy || !preferences}
+        onPress={() =>
+          setChoices((previous) => ({ ...previous, enabled: !previous.enabled }))
+        }
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {notificationCategories.map((category) => (
@@ -413,36 +408,31 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
                     : "Publishing updates"
               }
               checked={categories.includes(category)}
-              disabled={busy}
-              onPress={() => {
-                setCategories((previous) =>
-                  previous.includes(category)
-                    ? previous.filter((value) => value !== category)
-                    : [...previous, category],
-                );
-                setAccountConsent(false);
-              }}
+              disabled={busy || !preferences}
+              onPress={() =>
+                setChoices((previous) => {
+                  const selected = previous.categories.includes(category);
+                  const next = selected
+                    ? previous.categories.filter((value) => value !== category)
+                    : [...previous.categories, category];
+                  return {
+                    enabled: next.length > 0 && (previous.enabled || !selected),
+                    categories: next,
+                  };
+                })
+              }
             />
           </View>
         ))}
       </View>
-      {enabled && (
-        <Consent
-          text="I agree to receive these selected updates."
-          checked={accountConsent}
-          disabled={busy}
-          onPress={() => setAccountConsent(!accountConsent)}
-        />
+      {enabled && !categories.length && (
+        <Text style={styles.small}>Choose an update to receive.</Text>
       )}
       <View style={{ alignSelf: "flex-start" }}>
         <Action
-          title="Save preferences"
+          title={enabled ? "Save & receive updates" : "Save preferences"}
           icon={ShieldCheck}
-          disabled={
-            busy ||
-            !preferences ||
-            (enabled && (!accountConsent || !categories.length))
-          }
+          disabled={busy || !preferences || (enabled && !categories.length)}
           onPress={() => void mutate(save)}
         />
       </View>

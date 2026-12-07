@@ -242,6 +242,7 @@ async def delete_account(data: DeleteAccount, user: User = Depends(current_user)
     from calendar_services import delete_calendar_data
     from live_recordings import delete_live_recordings
     from notification_services import delete_notification_data
+    from inbox_api import delete_inbox_data
     from caption_api import delete_caption_jobs
     from personal_media import delete_os_data
     from media_rewards import lock_user, delete_rewards_data
@@ -251,6 +252,7 @@ async def delete_account(data: DeleteAccount, user: User = Depends(current_user)
     delete_calendar_data(session, user.id)
     delete_live_recordings(session, user.id)
     delete_notification_data(session, user.id)
+    delete_inbox_data(session, user.id)
     delete_caption_jobs(user.id)
     delete_campaigns_data(session, user.id)
     delete_agent_data(session, user.id)

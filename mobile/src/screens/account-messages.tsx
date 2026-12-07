@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import type { NativeStackNavigationProp, NativeStackScreenProps } from "@react-navigation/native-stack";
-import { Bell, Check, Inbox, RefreshCw, Settings, type LucideIcon } from "lucide-react-native";
+import { Bell, Check, RefreshCw, Settings, type LucideIcon } from "lucide-react-native";
 import { Action, Notice } from "../components/ui";
 import { useDesktopLayout } from "../components/desktop-layout";
 import { workspace, WorkspaceHeading } from "../components/desktop-workspace";
+import { CreatorInbox } from "../components/inbox";
 import { useZiipa } from "../provider";
 import { isUnreadNotification, notificationMessageTitle } from "../lib/account-messages";
 import { notificationStatus } from "../lib/notification-types";
@@ -15,25 +16,20 @@ import { color, font, styles } from "../theme";
 type Navigation = Pick<NativeStackNavigationProp<RootStack>, "navigate">;
 const dateLabel = (value: string) => new Date(value).toLocaleString();
 
-export function InboxScreen({ navigation }: NativeStackScreenProps<RootStack, "Inbox">) {
-  return <InboxContent navigation={navigation} />;
+export function InboxScreen({ navigation, route }: NativeStackScreenProps<RootStack, "Inbox">) {
+  const clearRecipient = useCallback(() => navigation.setParams({ recipientId: undefined }), [navigation]);
+  return <InboxContent navigation={navigation} recipientId={route.params?.recipientId} onRecipientOpened={clearRecipient} />;
 }
 
-/** Also used by the older Utility/inbox route; no fabricated conversations. */
-export function InboxContent({ navigation }: { navigation: Navigation }) {
-  const { desktop } = useDesktopLayout();
-  const { session, guest } = useZiipa();
-  return <ScrollView style={styles.screen} contentContainerStyle={desktop ? [workspace.page, workspace.narrow] : styles.page}>
-    {desktop ? <WorkspaceHeading title="Messages" description="Your creator conversations." /> : <Text accessibilityRole="header" style={styles.title}>Messages</Text>}
-    <View style={[styles.panel, { alignItems: "center", gap: 15, paddingVertical: 32 }]}>
-      <Inbox color={color.muted} size={38} />
-      <Text style={[styles.heading, { textAlign: "center" }]}>Direct messages are not available yet</Text>
-      <Text style={[styles.body, { textAlign: "center" }]}>Ziipa does not currently have private conversations or connected email. Your calendar, recording and campaign notification receipts have their own page.</Text>
-    </View>
-    {(!session || guest) && <Notice text="Sign in to see notification receipts for your own Ziipa account." />}
-    <Action title="View notifications" icon={Bell} onPress={() => navigation.navigate("NotificationMessages")} />
-    <Action secondary title="Explore creations" onPress={() => navigation.navigate("Main")} />
-  </ScrollView>;
+/** Keeps the older Utility/inbox route available. */
+export function InboxContent({ navigation, recipientId, onRecipientOpened }: {
+  navigation: Navigation;
+  recipientId?: number;
+  onRecipientOpened?: () => void;
+}) {
+  return <CreatorInbox recipientId={recipientId} onRecipientOpened={onRecipientOpened}
+    onNotifications={() => navigation.navigate("NotificationMessages")}
+    onSignIn={() => navigation.navigate("Login")} />;
 }
 
 export function NotificationMessagesScreen({ navigation }: NativeStackScreenProps<RootStack, "NotificationMessages">) {

@@ -88,3 +88,11 @@ test("report views have a bounded page size and explicit status filter", () => {
     assert.throws(() => adminPagePath("audit", page));
   }
 });
+
+test("Inbox feedback uses its own scoped admin resource and status filter", () => {
+  const url = new URL(adminPagePath("inbox/feedback", 2, "reviewing"), "https://ziipa.test");
+  assert.equal(url.pathname, "/api/admin/inbox/feedback");
+  assert.equal(url.searchParams.get("status"), "reviewing");
+  assert.equal(url.searchParams.get("page"), "2");
+  assert.equal(url.searchParams.get("page_size"), "25");
+});

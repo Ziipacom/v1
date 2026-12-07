@@ -9,10 +9,11 @@ type Node = { type: any; props: Record<string, any> };
 const address = "0x" + "1".repeat(40);
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function harness(mintReady = true) {
+function harness(mintReady = true, { fromWallet = false, canGoBack = false } = {}) {
   const hooks: any[] = [],
     effects: (() => void)[] = [],
     calls: { path: string; body?: any }[] = [];
+  const navigationCalls: string[] = [];
   let cursor = 0,
     connected: any = null,
     connections = 0,
@@ -175,8 +176,12 @@ function harness(mintReady = true) {
     cursor = 0;
     const nodes = walk(
       exports.WalletScreen({
-        initialItem,
-        navigation: { canGoBack: () => false, navigate() {} },
+        initialItem: fromWallet ? undefined : initialItem,
+        navigation: {
+          canGoBack: () => canGoBack,
+          goBack: () => navigationCalls.push("back"),
+          navigate: (screen: string) => navigationCalls.push(screen),
+        },
       }),
     );
     while (effects.length) effects.shift()!();
@@ -191,6 +196,7 @@ function harness(mintReady = true) {
     render,
     button,
     calls,
+    navigationCalls,
     exports,
     counts: () => ({ connections, signatures, transactions }),
     selected: () => connected?.method,
@@ -236,6 +242,29 @@ async function connect(h: ReturnType<typeof harness>) {
   });
   h.button("Continue").props.onPress();
 }
+
+test("Reconnect back returns to the wallet without leaving its route", () => {
+  for (const canGoBack of [false, true]) {
+    const h = harness(true, { fromWallet: true, canGoBack });
+    const activeStep = () =>
+      h.render().find((node) => node.type === "WorkflowProgress")?.props.activeStep;
+    const reconnect = h.render().find(
+      (node) => node.type === "Action" && node.props.title === "Connect / reconnect wallet",
+    );
+    assert.ok(reconnect);
+    reconnect.props.onPress();
+    assert.equal(activeStep(), 2);
+
+    h.button("Back").props.onPress();
+    assert.ok(
+      h.render().some((node) => node.type === "Text" && node.props.children === "Your Wallet"),
+    );
+    assert.deepEqual(h.navigationCalls, []);
+
+    h.button("Create a token").props.onPress();
+    assert.equal(activeStep(), 0);
+  }
+});
 
 test("Wallet steps require explicit connection, public storage consent and final external approval", async () => {
   const h = harness();

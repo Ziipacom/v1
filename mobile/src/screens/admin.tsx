@@ -29,6 +29,7 @@ import {
   type AdminAudit,
   type AdminComment,
   type AdminContent,
+  type AdminFeedback,
   type AdminIdentity,
   type AdminOverview,
   type AdminPage,
@@ -43,12 +44,13 @@ import { useZiipa } from "../provider";
 import { themedStyles, themeValue, color, font, styles } from "../theme";
 
 type Props = NativeStackScreenProps<RootStack, "Administration">;
-type Tab = "overview" | "users" | "content" | "reports" | "settings" | "audit";
+type Tab = "overview" | "users" | "content" | "reports" | "feedback" | "settings" | "audit";
 const tabs: { id: Tab; title: string; permission: string }[] = [
   { id: "overview", title: "Overview", permission: "overview.read" },
   { id: "users", title: "Users", permission: "users.read" },
   { id: "content", title: "Content", permission: "content.read" },
   { id: "reports", title: "Reports", permission: "reports.read" },
+  { id: "feedback", title: "Inbox feedback", permission: "reports.read" },
   { id: "settings", title: "App settings", permission: "settings.read" },
   { id: "audit", title: "Activity", permission: "audit.read" },
 ];
@@ -59,6 +61,7 @@ type Change = {
   method: "PATCH" | "PUT";
   body: Record<string, unknown> & { expected_version: number };
   danger?: boolean;
+  staffReply?: string;
 };
 const reportStatuses: ReportStatus[] = [
   "open",
@@ -66,6 +69,12 @@ const reportStatuses: ReportStatus[] = [
   "resolved",
   "dismissed",
 ];
+const feedbackLabels: Record<AdminFeedback["kind"], string> = {
+  comment: "Comment",
+  bug: "Bug report",
+  suggestion: "Suggestion",
+  message_report: "Direct message report",
+};
 function date(value: string) {
   const stamp = new Date(value);
   return Number.isFinite(stamp.getTime())
@@ -136,6 +145,7 @@ function ScopedAdministration({ navigation }: Props) {
   const [users, setUsers] = useState<AdminPage<AdminUser> | null>(null);
   const [content, setContent] = useState<AdminPage<AdminContent> | null>(null);
   const [reports, setReports] = useState<AdminPage<AdminReport> | null>(null);
+  const [feedback, setFeedback] = useState<AdminPage<AdminFeedback> | null>(null);
   const [audit, setAudit] = useState<AdminPage<AdminAudit> | null>(null);
   const [comments, setComments] = useState<AdminPage<AdminComment> | null>(
     null,
@@ -159,6 +169,7 @@ function ScopedAdministration({ navigation }: Props) {
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState<Change | null>(null);
   const [reason, setReason] = useState("");
+  const [staffReply, setStaffReply] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const sequence = useRef(0);
   const scroll = useRef<ScrollView>(null);
@@ -173,6 +184,7 @@ function ScopedAdministration({ navigation }: Props) {
     setUsers(null);
     setContent(null);
     setReports(null);
+    setFeedback(null);
     setAudit(null);
     setComments(null);
     setCommentContext(null);
@@ -180,6 +192,7 @@ function ScopedAdministration({ navigation }: Props) {
     setOverview(null);
     setPending(null);
     setReason("");
+    setStaffReply("");
     setConfirmed(false);
   }, []);
   const load = useCallback(
@@ -232,9 +245,9 @@ function ScopedAdministration({ navigation }: Props) {
           }
         } else {
           const path = adminPagePath(
-            tab,
+            tab === "feedback" ? "inbox/feedback" : tab,
             page,
-            tab === "reports" ? reportFilter : query,
+            tab === "reports" || tab === "feedback" ? reportFilter : query,
           );
           if (tab === "users") {
             const value = await api<AdminPage<AdminUser>>(path);
@@ -247,6 +260,10 @@ function ScopedAdministration({ navigation }: Props) {
           if (tab === "reports") {
             const value = await api<AdminPage<AdminReport>>(path);
             if (active()) setReports(value);
+          }
+          if (tab === "feedback") {
+            const value = await api<AdminPage<AdminFeedback>>(path);
+            if (active()) setFeedback(value);
           }
           if (tab === "audit") {
             const value = await api<AdminPage<AdminAudit>>(path);
@@ -330,6 +347,7 @@ function ScopedAdministration({ navigation }: Props) {
     if (busy || loading) return;
     setPending(null);
     setReason("");
+    setStaffReply("");
     setConfirmed(false);
     setMessage("");
     setSearch("");
@@ -341,6 +359,7 @@ function ScopedAdministration({ navigation }: Props) {
     if (busy || loading) return;
     setPending(value);
     setReason("");
+    setStaffReply(value.staffReply ?? "");
     setConfirmed(false);
     setError("");
     setMessage("");
@@ -366,6 +385,9 @@ function ScopedAdministration({ navigation }: Props) {
         session_revocation_pending?: boolean;
       }>(change.path, session.access_token, change.method, {
         ...change.body,
+        ...(change.staffReply !== undefined && staffReply.trim() && staffReply.trim() !== change.staffReply
+          ? { staff_reply: staffReply.trim() }
+          : {}),
         reason: reason.trim(),
       });
       if (!valid()) return;
@@ -409,10 +431,29 @@ function ScopedAdministration({ navigation }: Props) {
         ? content
         : tab === "reports"
           ? reports
-          : tab === "audit"
-            ? audit
-            : null;
+          : tab === "feedback"
+            ? feedback
+            : tab === "audit"
+              ? audit
+              : null;
   const disabled = busy || loading;
+  const reviewFilters = (
+    <View style={a.pills}>
+      {[...reportStatuses, "all"].map((status) => (
+        <Pill
+          key={status}
+          title={status}
+          active={reportFilter === status}
+          onPress={() => {
+            if (disabled) return;
+            setPending(null);
+            setPage(1);
+            setReportFilter(status);
+          }}
+        />
+      ))}
+    </View>
+  );
 
   if (!session || guest)
     return (
@@ -792,28 +833,7 @@ function ScopedAdministration({ navigation }: Props) {
 
                 {tab === "reports" && (
                   <>
-                    <View style={a.pills}>
-                      {[
-                        "open",
-                        "reviewing",
-                        "resolved",
-                        "dismissed",
-                        "all",
-                      ].map((value) => (
-                        <Pill
-                          key={value}
-                          title={value}
-                          active={reportFilter === value}
-                          onPress={() => {
-                            if (!disabled) {
-                              setPending(null);
-                              setPage(1);
-                              setReportFilter(value);
-                            }
-                          }}
-                        />
-                      ))}
-                    </View>
+                    {reviewFilters}
                     {reports && (
                       <View style={{ gap: 14 }}>
                         <Text style={styles.small}>
@@ -891,6 +911,59 @@ function ScopedAdministration({ navigation }: Props) {
                     )}
                   </>
                 )}
+
+                {tab === "feedback" && <>
+                  {reviewFilters}
+                  {feedback && <View style={{ gap: 14 }}>
+                    <Text style={styles.small}>
+                      {feedback.total.toLocaleString()} submissions · {reportFilter}
+                    </Text>
+                    {feedback.items.length === 0 && <Notice text="No feedback in this view." />}
+                    {feedback.items.map((entry) => {
+                      const review = (status: ReportStatus) =>
+                        stage({
+                          title: "Review Inbox feedback",
+                          description: `Feedback from account #${entry.owner_id} · ${status}. A reply appears in the submitter’s Inbox.`,
+                          path: `${adminRoot}/inbox/feedback/${encodeURIComponent(entry.id)}`,
+                          method: "PATCH",
+                          body: { expected_version: entry.version, status },
+                          staffReply: entry.staff_reply ?? "",
+                        });
+                      return (
+                        <View key={entry.id} style={styles.panel}>
+                          <View style={[styles.between, { flexWrap: "wrap" }]}>
+                            <Text style={styles.heading}>{feedbackLabels[entry.kind]}</Text>
+                            <Badge text={entry.status} />
+                          </View>
+                          <Text style={styles.small}>Account #{entry.owner_id} · {date(entry.created_at)}</Text>
+                          {!!entry.body && <Text selectable style={styles.body}>{entry.body}</Text>}
+                          {entry.reported_message && (
+                            <View style={{ backgroundColor: color.bg, borderRadius: 10, padding: 12, gap: 6 }}>
+                              <Text style={styles.small}>
+                                Reported message from account #{entry.reported_message.sender_id} · {date(entry.reported_message.created_at)}
+                              </Text>
+                              <Text selectable style={styles.body}>{entry.reported_message.body}</Text>
+                            </View>
+                          )}
+                          {!!entry.staff_reply && (
+                            <View style={{ gap: 4 }}>
+                              <Text style={styles.small}>Staff reply</Text>
+                              <Text selectable style={styles.body}>{entry.staff_reply}</Text>
+                            </View>
+                          )}
+                          {canAdmin(identity, "reports.triage") && (
+                            <View style={a.pills}>
+                              <Pill title="Reply…" onPress={() => review(entry.status)} />
+                              {reportStatuses.filter((status) => status !== entry.status).map((status) => (
+                                <Pill key={status} title={`Mark ${status}…`} onPress={() => review(status)} />
+                              ))}
+                            </View>
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>}
+                </>}
 
                 {tab === "settings" && settings && (
                   <View style={styles.panel}>
@@ -1150,6 +1223,16 @@ function ScopedAdministration({ navigation }: Props) {
                 <Text style={styles.eyebrow}>REVIEW BEFORE APPLYING</Text>
                 <Text style={styles.heading}>{pending.title}</Text>
                 <Text style={styles.body}>{pending.description}</Text>
+                {pending.staffReply !== undefined && (
+                  <Field
+                    label="Reply to the submitter (optional)"
+                    value={staffReply}
+                    onChangeText={setStaffReply}
+                    maxLength={2000}
+                    multiline
+                    editable={!busy}
+                  />
+                )}
                 <Field
                   label="Reason for this change"
                   value={reason}

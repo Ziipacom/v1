@@ -56,6 +56,18 @@ export type AdminReport = {
   version: number;
   created_at: string;
 };
+export type AdminFeedback = {
+  id: string;
+  owner_id: number;
+  kind: "comment" | "bug" | "suggestion" | "message_report";
+  body: string;
+  status: ReportStatus;
+  staff_reply: string | null;
+  reported_message: { id: number; sender_id: number; body: string; created_at: string } | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
 export type AdminSettings = {
   maintenance_mode: boolean;
   signup_paused: boolean;

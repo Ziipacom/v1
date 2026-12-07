@@ -24,6 +24,11 @@ export default function PrivacyPage() {
           service reliable. Account email is used for verification, password
           recovery, and account support.
         </p>
+        <p>
+          Ziipa stores your Inbox messages for you and the other participant.
+          The Ziipa team can review feedback and messages reported by a participant.
+          Account exports include your messages and feedback.
+        </p>
       </section>
       <section>
         <h2>Who can see what you share</h2>

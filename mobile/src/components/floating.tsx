@@ -4,6 +4,7 @@ import {
   useState,
   type PropsWithChildren,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   KeyboardAvoidingView,
@@ -188,11 +189,15 @@ export function Sheet({
   onClose,
   maxWidth,
   footer,
+  scrollRef,
+  onContentSizeChange,
 }: PropsWithChildren<{
   title: string;
   onClose: () => void;
   maxWidth?: number;
   footer?: ReactNode;
+  scrollRef?: Ref<ScrollView>;
+  onContentSizeChange?: (width: number, height: number) => void;
 }>) {
   const insets = useSafeAreaInsets();
   const hasFooter = !!footer;
@@ -297,6 +302,8 @@ export function Sheet({
             <FloatButton label="Close panel" icon={X} plain onPress={onClose} />
           </View>
           <ScrollView
+            ref={scrollRef}
+            onContentSizeChange={onContentSizeChange}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={

@@ -233,6 +233,8 @@ def current_user(request: Request, session: Session = Depends(db)):
         and ((len(path_parts) == 5 and path_parts[4] == 'end')
              or (len(path_parts) == 6 and path_parts[4:] == ['destinations', 'twitch'])))
     gallery_disable = (request.method == 'POST' and path_parts == ['api', 'creator', 'gallery', 'disable'])
+    inbox_report = (request.method == 'POST' and len(path_parts) == 5
+        and path_parts[:3] == ['api', 'inbox', 'messages'] and path_parts[4] == 'report')
     social_disconnect = (request.method == 'POST' and len(path_parts) == 4 and path_parts[:2] == ['api', 'social']
         and path_parts[2] in ('bluesky', 'facebook', 'instagram', 'tiktok', 'twitch', 'youtube') and path_parts[3] == 'disconnect')
     # Privacy, sign-out, consent revocation and reporting remain available
@@ -241,6 +243,7 @@ def current_user(request: Request, session: Session = Depends(db)):
     if (request.method not in {'GET', 'HEAD', 'OPTIONS'}
             and not live_cleanup
             and not gallery_disable
+            and not inbox_report
             and not social_disconnect
             and not request.url.path.startswith(('/api/account/', '/api/auth/',
                 '/api/mobile/auth/', '/api/notifications/', '/api/safety/'))):
@@ -409,6 +412,10 @@ from live_webhooks import router as live_webhooks_router
 app.include_router(live_webhooks_router)
 from notification_api import router as notification_router
 app.include_router(notification_router)
+from inbox_api import router as inbox_router
+from inbox_feedback import router as inbox_feedback_router
+app.include_router(inbox_router)
+app.include_router(inbox_feedback_router)
 from social_publishing import router as publishing_router
 app.include_router(publishing_router)
 from social_read_imports import router as social_read_router

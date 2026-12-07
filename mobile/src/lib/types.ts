@@ -179,7 +179,7 @@ export type RootStack = {
   Dashboard: undefined;
   Store:
     { tab?: "browse" | "sell" | "services"; sellerId?: number } | undefined;
-  Inbox: undefined;
+  Inbox: { recipientId?: number } | undefined;
   NotificationMessages: undefined;
   Feeds: undefined;
   MediaOS:

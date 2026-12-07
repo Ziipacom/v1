@@ -221,6 +221,7 @@ def export_account(user: User = Depends(current_user), session: Session = Depend
     from admin_services import export_admin_account_data
     from public_gallery import export_gallery
     from remix_services import export_remix_data
+    from inbox_api import export_inbox_data
     state = state_for(session, user)
     return {
         'exported_at': datetime.now(timezone.utc).isoformat(),
@@ -244,6 +245,7 @@ def export_account(user: User = Depends(current_user), session: Session = Depend
         'calendar': export_calendar_data(session, user.id),
         'live_recordings': export_live_recordings(session, user.id),
         'notifications': export_notification_data(session, user.id),
+        'inbox': export_inbox_data(session, user.id),
         'media_rewards': export_rewards_data(session, user.id),
         'reward_distributions': export_settlement_data(session, user.id),
         'administration': export_admin_account_data(session, user.id),

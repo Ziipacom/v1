@@ -35,7 +35,7 @@ export function canAdmin(identity: AdminIdentity | null, permission: string) {
 }
 
 export function adminPagePath(
-  resource: "users" | "content" | "reports" | "audit",
+  resource: "users" | "content" | "reports" | "audit" | "inbox/feedback",
   page: number,
   filter = "",
 ) {
@@ -43,7 +43,7 @@ export function adminPagePath(
     throw new Error("Choose a valid dashboard page.");
   const query = `page=${page}&page_size=25`;
   const extra =
-    resource === "reports"
+    resource === "reports" || resource === "inbox/feedback"
       ? `&status=${encodeURIComponent(filter || "open")}`
       : resource === "users" || resource === "content"
         ? `&q=${encodeURIComponent(filter)}`

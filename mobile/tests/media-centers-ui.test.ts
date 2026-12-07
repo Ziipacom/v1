@@ -33,7 +33,7 @@ function center(
   const session = { access_token: "synthetic-owner-token", user: { id: 7 } };
   const preferences = {
     enabled: !!options.enabled,
-    categories: ["calendar"],
+    categories: options.enabled ? ["calendar"] : [],
     revision: 3,
   };
   const recording = {
@@ -332,13 +332,13 @@ function center(
   };
 }
 
-test("notification preferences and device permission remain separate explicit actions", async () => {
+test("one notification category can be saved without opting in a device", async () => {
   const app = center("notifications", { tab: "Preferences" });
   await app.flush();
-  app.press("Account notifications");
-  assert.equal(app.find("Save preferences")?.props.disabled, true);
-  app.press("I agree to receive these selected updates.");
-  app.press("Save preferences");
+  app.press("Calendar reminders");
+  assert.equal(app.calls.some((call) => call.method === "PUT"), false);
+  assert.equal(app.find("Save & receive updates")?.props.disabled, false);
+  app.press("Save & receive updates");
   await app.flush();
   const write = app.calls.find((call) => call.method === "PUT");
   assert.deepEqual(write?.body, {
@@ -346,6 +346,31 @@ test("notification preferences and device permission remain separate explicit ac
     categories: ["calendar"],
     revision: 3,
     consent: true,
+  });
+  assert.equal(app.registrations(), 0);
+
+  app.press("Calendar reminders");
+  app.press("Save preferences");
+  await app.flush();
+  assert.deepEqual(app.calls.filter((call) => call.method === "PUT").at(-1)?.body, {
+    enabled: false,
+    categories: [],
+    revision: 4,
+    consent: false,
+  });
+});
+
+test("turning off account notifications preserves the selected categories", async () => {
+  const app = center("notifications", { tab: "Preferences", enabled: true });
+  await app.flush();
+  app.press("Account notifications");
+  app.press("Save preferences");
+  await app.flush();
+  assert.deepEqual(app.calls.find((call) => call.method === "PUT")?.body, {
+    enabled: false,
+    categories: ["calendar"],
+    revision: 3,
+    consent: false,
   });
   assert.equal(app.registrations(), 0);
 });

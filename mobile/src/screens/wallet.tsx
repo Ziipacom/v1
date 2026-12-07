@@ -161,9 +161,10 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   initialItem =
     sourceMintItem(initialItem, session?.user.id, false) || undefined;
   const [step, setStep] = useState(0);
-  const [view, setView] = useState<"wizard" | "vault">(
-    initialItem ? "wizard" : "vault",
+  const [view, setView] = useState<"creation" | "wizard" | "vault">(
+    initialItem ? "creation" : "vault",
   );
+  const wizardOpen = view !== "vault";
   const [connectorChoice, setConnectorChoice] = useState<
     "walletconnect" | "injected"
   >("walletconnect");
@@ -654,42 +655,60 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
               alignSelf: "center",
               paddingHorizontal: 28,
             },
+            view === "vault" && {
+              height: "auto",
+              minHeight: desktop ? 72 : 80,
+              paddingVertical: 12,
+            },
           ]}
         >
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Back"
-            onPress={() =>
-              navigation.canGoBack()
-                ? navigation.goBack()
-                : navigation.navigate("Studio")
-            }
+            onPress={() => {
+              if (view === "wizard") {
+                setView("vault");
+                setError("");
+              } else if (navigation.canGoBack()) {
+                navigation.goBack();
+              } else {
+                navigation.navigate("Studio");
+              }
+            }}
             style={s.icon}
           >
             <ChevronLeft size={27} color={color.text} strokeWidth={1.4} />
           </Pressable>
-          <Text style={s.title}>
-            {view === "wizard" ? "Token Wallet" : "Your Wallet"}
-          </Text>
+          <View style={s.heading}>
+            <Text accessibilityRole="header" style={s.title}>
+              {wizardOpen ? "Token Wallet" : "Your Wallet"}
+            </Text>
+            {view === "vault" && (
+              <Text style={[s.hint, s.description]}>
+                Connect your wallet to mint your media assets on a blockchain
+              </Text>
+            )}
+          </View>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
-              view === "wizard" ? "Open wallet assets" : "Create a token"
+              wizardOpen ? "Open wallet assets" : "Create a token"
             }
             onPress={() => {
-              setView(view === "wizard" ? "vault" : "wizard");
+              if (!wizardOpen) setStep(0);
+              setView(wizardOpen ? "vault" : "wizard");
               setError("");
             }}
             style={s.icon}
           >
-            {view === "wizard" ? (
+            {wizardOpen ? (
               <Wallet size={21} color={color.muted} />
             ) : (
               <Plus size={23} color={color.text} />
             )}
           </Pressable>
         </View>
-        {view === "wizard" && (
+        {wizardOpen && (
           <View
             accessibilityLabel={`Step ${step + 1} of 4`}
             style={[
@@ -718,7 +737,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={
-            view === "wizard"
+            wizardOpen
               ? [
                   s.wizard,
                   desktop && {
@@ -744,7 +763,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                 ]
           }
         >
-          {view === "wizard" ? (
+          {wizardOpen ? (
             <>
               {!!mediaName && step < 3 && (
                 <Text style={[s.hint, { marginBottom: 14 }]} numberOfLines={1}>
@@ -1593,7 +1612,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
             </ScrollView>
           </View>
         )}
-        {view === "wizard" && (
+        {wizardOpen && (
           <View
             style={[
               s.buttons,
@@ -2049,12 +2068,15 @@ const s = themedStyles(() =>
       alignItems: "center",
       justifyContent: "center",
     },
+    heading: { flex: 1, gap: 4 },
     title: {
       color: color.text,
       fontFamily: font.medium,
       fontSize: 21,
       letterSpacing: 1.5,
+      textAlign: "center",
     },
+    description: { textAlign: "center" },
     progress: {
       paddingHorizontal: 25,
       marginTop: 8,

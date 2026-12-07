@@ -13,6 +13,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
   ArrowLeft,
   Clock3,
+  MessageCircle,
   Tag,
   UserCheck,
   UserPlus,
@@ -154,6 +155,28 @@ export function VisitorProfileScreen({
             }
           />
           <View style={{ flexDirection: "row", gap: 20 }}>
+            {profile?.access === "allowed" && session && !profile.relationship.self && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Message ${profile.creator.name}`}
+                onPress={() =>
+                  navigation.navigate("Inbox", { recipientId: profile.creator.id })
+                }
+                style={({ pressed }) => ({
+                  minWidth: 64,
+                  minHeight: 52,
+                  gap: 5,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: pressed ? 0.55 : 1,
+                })}
+              >
+                <MessageCircle size={22} color={color.text} strokeWidth={1.7} />
+                <Text style={{ color: color.text, fontFamily: font.medium, fontSize: 11 }}>
+                  Message
+                </Text>
+              </Pressable>
+            )}
             {profile && !profile.relationship.self && (
               <Pressable
                 accessibilityRole="button"

@@ -102,22 +102,26 @@ function project(
     else if (value !== undefined) params[key] = value;
   };
   const id = (key: string) => put(key, identifier(input[key]));
-  const creatorId = () => {
-    if (input.creatorId === undefined) return;
+  const personId = (key: "creatorId" | "recipientId") => {
+    if (input[key] === undefined) return;
+    const identifier = input[key];
     const value =
-      typeof input.creatorId === "number"
-        ? input.creatorId
-        : typeof input.creatorId === "string" && /^[1-9]\d{0,9}$/.test(input.creatorId)
-          ? Number(input.creatorId)
+      typeof identifier === "number"
+        ? identifier
+        : typeof identifier === "string" && /^[1-9]\d{0,9}$/.test(identifier)
+          ? Number(identifier)
           : NaN;
     if (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647)
       valid = false;
-    else params.creatorId = value;
+    else params[key] = value;
   };
   switch (view) {
     case "profile":
     case "gallery":
-      creatorId();
+      personId("creatorId");
+      break;
+    case "messages":
+      personId("recipientId");
       break;
     case "store":
       put("tab", choice(input.tab, ["browse", "sell", "services"]));
@@ -150,7 +154,7 @@ function project(
       id("draftId");
       break;
     case "watch":
-      creatorId();
+      personId("creatorId");
       put("category", choice(input.category, categories));
       id("itemId");
       break;
