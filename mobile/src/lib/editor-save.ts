@@ -38,6 +38,19 @@ export function creationPublishTargets<T>(targets: T[], deliveryNeedsReview: boo
   return deliveryNeedsReview ? [] : targets;
 }
 
+export function creationHasMedia(
+  mediaId: string | null | undefined,
+  selectedUri: string | undefined,
+  previewSource?: Pick<Item, "media_url" | "cover">,
+) {
+  return Boolean(
+    mediaId ||
+      selectedUri ||
+      previewSource?.media_url ||
+      (previewSource?.cover && previewSource.cover !== "/brand/ziipa-background.png"),
+  );
+}
+
 type SaveResult<T> =
   | { kind: "busy" | "blocked" }
   | { kind: "failed" | "unconfirmed"; error: unknown }

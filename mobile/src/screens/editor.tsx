@@ -97,6 +97,7 @@ import {
 import { savedComposerParams } from "../lib/composer-navigation";
 import {
   createEditorSaveController,
+  creationHasMedia,
   creationPublishRestriction,
   creationPublishTargets,
   editorSaveLabel,
@@ -317,6 +318,7 @@ export function ComposerScreen({
   const [mediaId, setMediaId] = useState(
     existing?.media_id || originalUpload?.id || null,
   );
+  const hasCreationMedia = creationHasMedia(mediaId, file?.uri, guest ? sample : undefined);
   const [soundtrackFile, setSoundtrackFile] = useState<UploadFile | null>(() =>
     existing?.demo &&
     existing.soundtrack?.local_uri &&
@@ -887,6 +889,10 @@ export function ComposerScreen({
           "Apply or discard your caption draft before saving this creation.",
         );
       }
+      if (!hasCreationMedia) {
+        setTab("Media");
+        throw new Error("Add a photo, video, or audio file first.");
+      }
       if (!title.trim()) {
         setTab("Save");
         throw new Error("A creation title is required. Enter a title or use a suggestion from your media.");
@@ -919,10 +925,6 @@ export function ComposerScreen({
         );
       }
       price_cents = category === "store" ? parsePrice(price) : null;
-      if (!guest && visibility === "published" && !mediaId && !file)
-        throw new Error(
-          "Choose media before publishing, or save a private draft.",
-        );
       if (!guest && !session)
         throw new Error("Sign in to save to your account.");
       const volume = Number(soundtrackVolume);
@@ -1688,7 +1690,7 @@ export function ComposerScreen({
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.heading, { fontSize: 19 }]}>
-                  Add your media
+                  Add your media <Text style={styles.small}>(required)</Text>
                 </Text>
                 <Text style={styles.small}>
                   Up to 10 photos, or one video or audio file · 100 MB per file
@@ -2345,7 +2347,14 @@ export function ComposerScreen({
             icon={ChevronRight}
             secondary
             disabled={busy || rechecking || !!pendingSubmission}
-            onPress={() => setTab("Share")}
+            onPress={() => {
+              if (!hasCreationMedia) {
+                setTab("Media");
+                setError("Add a photo, video, or audio file first.");
+                return;
+              }
+              setTab("Share");
+            }}
           />
         </>
       ) : tab === "Share" ? (
@@ -2416,6 +2425,7 @@ export function ComposerScreen({
         <Action
           title={`Continue to ${steps[steps.findIndex((step) => step.name === tab) + 1]?.name}`}
           icon={ChevronRight}
+          disabled={tab === "Media" && !hasCreationMedia}
           onPress={() => {
             const index = steps.findIndex((step) => step.name === tab);
             if (steps[index + 1]?.name === "Audio")

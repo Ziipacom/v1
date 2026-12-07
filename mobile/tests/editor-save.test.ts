@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   applyConfirmedEditorItem,
+  creationHasMedia,
   creationPublishRestriction,
   creationPublishTargets,
   createEditorSaveController,
@@ -26,6 +27,18 @@ test("an unconfirmed external delivery does not block publishing a regular draft
   assert.equal(creationPublishRestriction("live", "draft"), "category");
   assert.equal(creationPublishRestriction("nft", "draft"), "category");
   assert.equal(creationPublishRestriction("video", "hidden"), "removed");
+});
+
+test("Studio needs selected or previously uploaded media before continuing", () => {
+  assert.equal(creationHasMedia(null, undefined), false);
+  assert.equal(creationHasMedia("owned-media", undefined), true);
+  assert.equal(creationHasMedia(null, "file:///recording.mp4"), true);
+  assert.equal(creationHasMedia(null, undefined, {
+    cover: "/brand/ziipa-background.png", media_url: null,
+  }), false);
+  assert.equal(creationHasMedia(null, undefined, {
+    cover: "/media/example.jpg", media_url: null,
+  }), true);
 });
 
 test("same-turn Save and Publish taps share one in-flight write", async () => {
