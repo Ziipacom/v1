@@ -22,7 +22,7 @@ from sqlalchemy.pool import StaticPool
 from app import Base, User, current_user, db, guard
 from admin_services import AdminUserState
 import caption_api as captions
-from creator import CreatorItem, CreatorMedia, ItemInput, bootstrap, save_item, serialize_item
+from creator import CreatorDistribution, CreatorItem, CreatorMedia, ItemInput, bootstrap, save_item, serialize_item
 from personal_media import OSAssetMetadata
 from render_services import input_fingerprint
 REAL_TRANSCRIBE = captions.speech.transcribe_media
@@ -390,12 +390,20 @@ def test_accepted_raw_track_is_private_and_does_not_affect_render_hash(workspace
     assert input_fingerprint(session, item) == before
     assert 'caption_source_cues' not in serialize_item(item, session)
     assert 'caption_source_cues' not in serialize_item(item, session, viewer_id=other.id)
-    item.visibility = 'published'; session.commit()
+    item.visibility = 'published'
+    distribution = CreatorDistribution(owner_id=owner.id, item_id=item.id,
+                                       provider='youtube', status='connection_required')
+    session.add(distribution)
+    session.commit()
     mine = bootstrap(owner, session)
     assert mine['drafts'][0]['caption_source_cues'] == raw
     assert all('caption_source_cues' not in row for row in mine['items'])
+    own_feed_item = next(row for row in mine['items'] if row['id'] == item.id)
+    assert own_feed_item['distribution'][0]['id'] == distribution.id
     theirs = bootstrap(other, session)
     assert all('caption_source_cues' not in row for row in theirs['items'])
+    public_feed_item = next(row for row in theirs['items'] if row['id'] == item.id)
+    assert public_feed_item['distribution'] == []
     alternate = CreatorMedia(id=str(uuid.uuid4()), owner_id=owner.id, content_type='video/mp4', size=200)
     session.add(alternate); session.commit()
     saved = save_item(ItemInput(title='New source', media_id=alternate.id, caption_source_cues=raw), session, owner, item)

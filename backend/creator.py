@@ -477,7 +477,7 @@ def read_profile_image(media_id: uuid.UUID, user: User = Depends(current_user), 
                              'Content-Disposition': 'inline'})
 
 
-def serialize_item(item, session, *, viewer_id=None):
+def serialize_item(item, session, *, viewer_id=None, include_source_captions=True):
     owner = session.get(User, item.owner_id)
     media = session.get(CreatorMedia, item.data.get('media_id')) if item.data.get('media_id') else None
     media_url = globals()['media_url'](media.id) if media else None
@@ -489,7 +489,9 @@ def serialize_item(item, session, *, viewer_id=None):
         )).all()
     # Raw recognition may include speech removed by a timeline cut. It is an
     # owner's editor track, never public feed or other-viewer metadata.
-    data = {key: value for key, value in item.data.items() if key != 'caption_source_cues' or viewer_id == item.owner_id}
+    data = item.data.copy()
+    if viewer_id != item.owner_id or not include_source_captions:
+        data.pop('caption_source_cues', None)
     # SQLite omits the offset when it reads our UTC DateTime column. Keep the
     # API timestamp unambiguous so device-local timezones do not move its day.
     created_at = item.created_at.replace(tzinfo=item.created_at.tzinfo or timezone.utc).isoformat()
@@ -589,7 +591,10 @@ def bootstrap(user: User = Depends(current_user), session: Session = Depends(db)
     from remix_services import remix_is_visible
     published = [item for item in published
                  if (item.owner_id == user.id or item.owner_id in owners) and remix_is_visible(session, item, user.id)]
-    items = [serialize_item(i, session, viewer_id=user.id) for i in published] + (CATALOG if settings.enable_demo_catalog and prefs['show_demos'] else [])
+    items = [
+        serialize_item(item, session, viewer_id=user.id, include_source_captions=False)
+        for item in published
+    ] + (CATALOG if settings.enable_demo_catalog and prefs['show_demos'] else [])
     items = [i for i in items if i.get('creator_id') not in prefs['blocked_user_ids'] and i['creator'] not in prefs['blocked_creators'] and not any(w.lower() in (i['title'] + ' ' + i['description'] + ' ' + ' '.join(i['tags'])).lower() for w in prefs['muted_words'] if w.strip())]
     own = session.scalars(select(CreatorItem).where(CreatorItem.owner_id == user.id).order_by(CreatorItem.created_at.desc())).all()
     feeds = session.scalars(select(CreatorFeed).where(CreatorFeed.owner_id == user.id)).all()

@@ -283,6 +283,7 @@ def test_twitch_relay_rechecks_every_commit_before_new_provider_write(h, monkeyp
         assert method == 'POST' and path == '/multistream/target'
         return {'id': identifier()}
     monkeypatch.setattr(publishing, 'twitch_ingest_for_live', refresh)
+    monkeypatch.setattr(live_api, 'require_provider', lambda: None)
     monkeypatch.setattr(live_api, 'provider_request', provider)
     with factory() as session:
         original_commit = session.commit
