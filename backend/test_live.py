@@ -156,6 +156,52 @@ def test_unconfigured_is_explicit_without_provider_contact(harness, monkeypatch)
     assert h.calls == []
 
 
+def test_retired_hosted_provider_keeps_history_without_playback_or_provider_calls(harness, monkeypatch):
+    h = harness
+    stream = make_live(h)
+    path = '/api/live/streams/' + stream['id']
+    h.calls.clear()
+    monkeypatch.setattr(main.settings, 'environment', 'production')
+
+    config = h.client.get('/api/live/config').json()
+    assert config['configured'] is False
+    assert config['external_encoder_supported'] is False
+    assert config['twitch_simulcast'] is False
+    assert config['detail'] == live.PROVIDER_RETIRED_DETAIL
+
+    history = h.client.get('/api/live/streams', headers=AUTH)
+    assert history.status_code == 200
+    assert len(history.json()) == 1
+    saved = h.client.get(path, headers=AUTH)
+    assert saved.status_code == 200
+    assert history.json()[0] == saved.json()
+    assert saved.json()['id'] == stream['id']
+    assert saved.json()['live'] is False
+    assert saved.json()['playback_url'] is None
+    assert h.client.get('/api/live/public').json() == []
+
+    for response in (
+        h.client.post('/api/live/streams', headers=AUTH,
+                      json={'request_id': str(uuid.uuid4()), 'title': 'New live'}),
+        h.client.post(path + '/start', headers=AUTH, json={'confirm_public': True}),
+        h.client.post(path + '/ingest', headers=AUTH),
+        h.client.post(path + '/end', headers=AUTH),
+        h.client.get('/api/live/public/' + stream['id']),
+    ):
+        assert response.status_code == 503
+        assert response.json()['detail'] == live.PROVIDER_RETIRED_DETAIL
+        assert_no_secrets(response)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(live.provider_request('GET', '/stream/' + PROVIDER_ID))
+    assert exc.value.status_code == 503
+    assert h.calls == []
+    with Session(h.engine) as session:
+        rows = list(session.scalars(select(live.LiveStream)))
+        assert len(rows) == 1
+        assert rows[0].status == 'live'
+        assert rows[0].playback_url == PLAYBACK_URL
+
+
 @pytest.mark.parametrize('method,path,body', [
     ('GET', '/api/live/streams', None),
     ('POST', '/api/live/streams', {'request_id': str(uuid.uuid4()), 'title': 'Test'}),

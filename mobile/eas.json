@@ -123,6 +123,9 @@
       "credentialsSource": "remote",
       "environment": "production",
       "autoIncrement": true,
+      "ios": {
+        "image": "macos-tahoe-26.6-xcode-27.2"
+      },
       "android": {
         "buildType": "app-bundle"
       },
@@ -130,9 +133,12 @@
         "EXPO_OWNER": "ziipa",
         "EXPO_EAS_PROJECT_ID": "a130b762-6812-4963-9ebd-5d103a24084e",
         "APP_VARIANT": "production",
+        "ZIIPA_APP_ID": "com.ziipa.app",
         "EXPO_PUBLIC_PORTAL_MODE": "false",
         "EXPO_PUBLIC_API_URL": "https://api.ziipa.com",
         "EXPO_PUBLIC_PRIVACY_URL": "https://ziipa.com/privacy",
+        "EXPO_PUBLIC_DELETE_ACCOUNT_URL": "https://ziipa.com/account-deletion",
+        "EXPO_PUBLIC_SUPPORT_EMAIL": "ziipaziipa@gmail.com",
         "EXPO_PUBLIC_TERMS_URL": "https://ziipa.com/terms",
         "EXPO_PUBLIC_COMMUNITY_URL": "https://ziipa.com/community",
         "EXPO_PUBLIC_ENABLE_DEMO": "false",

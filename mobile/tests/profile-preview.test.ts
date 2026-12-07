@@ -1464,6 +1464,19 @@ test("an unchanged first image remains visible after filtering and Saved view ch
 test("Profile controls have one selection and Gallery navigates to the creator", () => {
   const ui = profileScreenHarness();
   let tree = ui.render();
+  const toolbarLabels = [
+    "Reset Profile to all creations",
+    "Show profile as a grid",
+    "Show saved creations",
+    "Show tagged media",
+    "Open creator Gallery",
+  ];
+  assert.deepEqual(
+    tree
+      .map((node) => node.props.accessibilityLabel)
+      .filter((label) => toolbarLabels.includes(label)),
+    toolbarLabels,
+  );
   const click = (label: string) => {
     tree
       .find((node) => node.props.accessibilityLabel === label)!
@@ -1719,7 +1732,7 @@ test("Owner Profile stacks published creations and marked drafts, and opens draf
     cards[0].props.onPress();
     cards.at(-1).props.onPress();
     assert.deepEqual(ui.navigations, [
-      ["Watch", { itemId: "game", category: "games" }],
+      ["Watch", { itemId: "game", creatorId: 1, category: undefined }],
       ["Composer", { item: ui.creations.find((row) => row.id === "private") }],
     ]);
     assert.deepEqual(ui.counts(), {

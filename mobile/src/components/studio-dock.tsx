@@ -45,8 +45,8 @@ export function StudioDock() {
           Icon: Images,
           action: () =>
             guest
-              ? navigation.navigate("Main")
-              : navigation.navigate("CreatorGallery"),
+              ? navigation.navigate("Login")
+              : navigation.navigate("CreatorGallery", { creatorId: undefined }),
         },
         {
           label: "Create",

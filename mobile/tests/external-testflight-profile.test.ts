@@ -62,6 +62,8 @@ test("external profile rejects inherited automatic submission, iOS overrides and
     (eas: any) => { eas.build.production.autoSubmit = true; },
     (eas: any) => { eas.build[scope].autoSubmitWithProfile = "production"; },
     (eas: any) => { eas.build[scope].ios = { simulator: true }; },
+    (eas: any) => { eas.build.production.ios.image = "sdk-57"; },
+    (eas: any) => { eas.build.production.ios.simulator = true; },
     (eas: any) => { eas.build[scope].extends = "preview"; },
     (eas: any) => { eas.submit[scope].ios.ascAppId = "other"; },
     (eas: any) => { eas.build[scope].env.ZIIPA_TESTFLIGHT_APPLE_BETA_REVIEW = "approved"; },
@@ -118,7 +120,13 @@ test("external config retains exact Z, permission purposes and APNs removal with
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
   assert.deepEqual(config.platforms, ["ios"]);
-  assert.equal(config.version, "1.0.23");
+  assert.equal(config.version, "1.0.24");
+  assert.equal(config.android.versionCode, 28);
+  assert.equal(config.orientation, "portrait");
+  assert.ok(config.ios.infoPlist.UISupportedInterfaceOrientations.includes("UIInterfaceOrientationLandscapeLeft"));
+  assert.ok(config.ios.infoPlist.UISupportedInterfaceOrientations.includes("UIInterfaceOrientationLandscapeRight"));
+  assert.equal(config.plugins.find((plugin: unknown) => Array.isArray(plugin) && plugin[0] === "expo-build-properties")[1].ios.enableSceneSupport, true);
+  assert.equal(source.build.production.ios.image, "macos-tahoe-26.6-xcode-27.2");
   assert.equal(config.ios.bundleIdentifier, "com.ziipa.app");
   assert.equal(config.ios.appleTeamId, "L6WH6BD2N5");
   assert.equal(config.icon, "./assets/brand/ziipa-favicon.png");

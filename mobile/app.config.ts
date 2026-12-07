@@ -72,7 +72,7 @@ const photoLibraryPermission =
 const config: ExpoConfig = {
   name: admobTestAds ? "Ziipa Ads QA" : production ? "Ziipa" : "Ziipa Preview",
   slug: "ziipa",
-  version: "1.0.23",
+  version: "1.0.24",
   platforms: playInternal
     ? ["android"]
     : limitedTestflight
@@ -99,6 +99,13 @@ const config: ExpoConfig = {
     buildNumber: "1",
     supportsTablet: false,
     infoPlist: {
+      // Let iPhone windows resize and rotate while Android keeps its portrait lock.
+      UISupportedInterfaceOrientations: [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationPortraitUpsideDown",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+      ],
       ...(!limitedTestflight &&
       encryptionReviewed &&
       (encryptionDeclaration === "true" || encryptionDeclaration === "false")
@@ -126,7 +133,7 @@ const config: ExpoConfig = {
     allowBackup: false,
     package: production ? identifier : `${identifier}.preview`,
     ...(googleServicesFile ? { googleServicesFile } : {}),
-    versionCode: 27,
+    versionCode: 28,
     adaptiveIcon: {
       foregroundImage: "./assets/brand/ziipa-favicon.png",
       backgroundColor: "#110D1C",
@@ -240,7 +247,10 @@ const config: ExpoConfig = {
     ],
     [
       "expo-build-properties",
-      { android: { usesCleartextTraffic: !production } },
+      {
+        android: { usesCleartextTraffic: !production },
+        ios: { enableSceneSupport: true },
+      },
     ],
     "expo-asset",
     "expo-font",

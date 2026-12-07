@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import ts from "typescript";
+import * as sections from "../src/lib/agent-os-navigation.ts";
+import * as mediaOS from "../src/lib/media-os-types.ts";
 import {
   economicTotals,
   goalStepsFromText,
@@ -81,4 +85,153 @@ test("repeated goal step titles preserve distinct identity and progress", () => 
     ],
   );
   assert.throws(() => goalStepsFromText("a".repeat(141)));
+});
+
+test("the compact workspace menu fits every tab and opens Insights", () => {
+  type UIElement = { type: string | Function; props: Record<string, any> };
+  const jsx = (type: UIElement["type"], props: UIElement["props"]) => ({
+    type,
+    props,
+  });
+  const walk = (value: any): UIElement[] =>
+    Array.isArray(value)
+      ? value.flatMap(walk)
+      : value && typeof value === "object" && "props" in value
+        ? [value, ...walk(value.props.children)]
+        : [];
+  const hooks: any[] = [];
+  let cursor = 0;
+  const react = {
+    useState(initial: any) {
+      const slot = cursor++;
+      if (!(slot in hooks))
+        hooks[slot] = typeof initial === "function" ? initial() : initial;
+      return [
+        hooks[slot],
+        (next: any) => {
+          hooks[slot] = typeof next === "function" ? next(hooks[slot]) : next;
+        },
+      ];
+    },
+    useRef(initial: any) {
+      return (hooks[cursor++] ||= { current: initial });
+    },
+    useCallback: (fn: Function) => fn,
+    useEffect: () => {},
+  };
+  const navigations: string[] = [];
+  const mocks: Record<string, any> = {
+    react,
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "react-native-safe-area-context": {
+      useSafeAreaInsets: () => ({ bottom: 24 }),
+    },
+    "@react-navigation/native": { useIsFocused: () => true },
+    "../components/desktop-layout": {
+      useDesktopLayout: () => ({ desktop: false, contentWidth: 320 }),
+    },
+    "../lib/agent-os-navigation": sections,
+    "../lib/media-os-types": mediaOS,
+    "../lib/automation-chat": { createAutomationChatController: () => ({}) },
+    "../lib/automation-dictation": {
+      useAutomationDictation: () => ({ cancel() {} }),
+    },
+    "../provider": {
+      useZiipa: () => ({ session: { access_token: "fixture" } }),
+    },
+    "../theme": { color: {}, font: {}, styles: {} },
+  };
+  const exports: Record<string, Function> = {};
+  const source = readFileSync(
+    new URL("../src/screens/media-os.tsx", import.meta.url),
+    "utf8",
+  );
+  const translated = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
+  const elements = new Proxy({}, { get: (_, name) => name });
+  new Function("exports", "require", translated)(
+    exports,
+    (name: string) => mocks[name] ?? elements,
+  );
+  const render = () => {
+    cursor = 0;
+    return walk(
+      exports.MediaOSScreen({
+        route: {},
+        navigation: { navigate: (name: string) => navigations.push(name) },
+      }),
+    );
+  };
+  const open = () =>
+    render().find((node) => node.props.testID === "media-os-open-tools")!;
+  assert.equal(open().props.accessibilityState.expanded, false);
+  assert.equal(
+    render().some((node) => node.props.testID === "media-os-tabs"),
+    false,
+  );
+  assert.ok(
+    render().some(
+      (node) =>
+        typeof node.type === "function" && node.type.name === "Overview",
+    ),
+  );
+
+  open().props.onPress();
+  const shown = render();
+  const sheet = shown.find((node) => node.type === "Sheet")!;
+  const grid = walk(sheet.props.children).find(
+    (node) => node.props.testID === "media-os-tabs",
+  )!;
+  const cells: UIElement[] = grid.props.children;
+  assert.equal(grid.props.style.flexWrap, "wrap");
+  assert.deepEqual(
+    cells.map(
+      ({ props }) =>
+        props.children.props.title ?? props.children.props.accessibilityLabel,
+    ),
+    ["Overview", "Library", "Agent OS", "Insights"],
+  );
+  const phoneContentWidth = 320 - 44;
+  const bases = cells.map(
+    ({ props }) =>
+      (phoneContentWidth * Number.parseFloat(props.style.flexBasis)) / 100,
+  );
+  const gap = grid.props.style.gap;
+  assert.ok(bases[0] + bases[1] + gap <= phoneContentWidth);
+  assert.ok(bases[1] + bases[2] + bases[3] + 2 * gap > phoneContentWidth);
+  assert.ok(bases[2] + bases[3] + gap <= phoneContentWidth);
+  assert.ok(
+    walk(sheet.props.children).some(
+      (node) => node.props.testID === "media-os-automation-chat",
+    ),
+  );
+
+  sheet.props.onClose();
+  assert.equal(open().props.accessibilityState.expanded, false);
+  open().props.onPress();
+
+  render()
+    .find((node) => node.props.title === "Insights")!
+    .props.onPress();
+  assert.equal(open().props.accessibilityHint, "Current section Insights");
+  assert.equal(open().props.accessibilityState.expanded, false);
+  assert.ok(
+    render().some(
+      (node) =>
+        typeof node.type === "function" && node.type.name === "InsightsPanel",
+    ),
+  );
+
+  open().props.onPress();
+  render()
+    .find(
+      (node) => node.props.accessibilityLabel === "Notifications & devices",
+    )!
+    .props.onPress();
+  assert.deepEqual(navigations, ["Notifications"]);
+  assert.equal(open().props.accessibilityState.expanded, false);
 });

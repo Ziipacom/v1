@@ -102,21 +102,22 @@ function project(
     else if (value !== undefined) params[key] = value;
   };
   const id = (key: string) => put(key, identifier(input[key]));
+  const creatorId = () => {
+    if (input.creatorId === undefined) return;
+    const value =
+      typeof input.creatorId === "number"
+        ? input.creatorId
+        : typeof input.creatorId === "string" && /^[1-9]\d{0,9}$/.test(input.creatorId)
+          ? Number(input.creatorId)
+          : NaN;
+    if (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647)
+      valid = false;
+    else params.creatorId = value;
+  };
   switch (view) {
     case "profile":
     case "gallery":
-      if (input.creatorId !== undefined) {
-        const value =
-          typeof input.creatorId === "number"
-            ? input.creatorId
-            : typeof input.creatorId === "string" &&
-                /^[1-9]\d{0,9}$/.test(input.creatorId)
-              ? Number(input.creatorId)
-              : NaN;
-        if (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647)
-          valid = false;
-        else params.creatorId = value;
-      }
+      creatorId();
       break;
     case "store":
       put("tab", choice(input.tab, ["browse", "sell", "services"]));
@@ -149,6 +150,7 @@ function project(
       id("draftId");
       break;
     case "watch":
+      creatorId();
       put("category", choice(input.category, categories));
       id("itemId");
       break;

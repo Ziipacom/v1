@@ -494,9 +494,9 @@ function OwnedProfileScreen({
             collection={collection}
             grid={grid}
             onGallery={() =>
-              navigation.navigate("CreatorGallery", {
-                creatorId: session?.user.id,
-              })
+              session
+                ? navigation.navigate("CreatorGallery", { creatorId: session.user.id })
+                : navigation.navigate("Login")
             }
             onGrid={() => {
               setCollection("creations");
@@ -592,7 +592,9 @@ function OwnedProfileScreen({
                     ? navigation.navigate("Composer", { item })
                     : navigation.navigate("Watch", {
                         itemId: item.id,
-                        category: item.category,
+                        ...(session && collection === "creations"
+                          ? { creatorId: session.user.id, category: category === "all" ? undefined : category }
+                          : { category: item.category }),
                       })
                 }
                 style={{

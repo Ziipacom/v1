@@ -40,8 +40,10 @@ import { PhotoSteps } from "../components/photo-steps";
 import { RemixAttribution, RemixPanel } from "../components/remix-panel";
 import { useDevicePreferences } from "../components/device-preferences";
 import { inCreativeWorld, pageAtOffset } from "../lib/domain";
+import { creatorGalleryItems } from "../lib/gallery";
 import { creatorProfileParams } from "../lib/profile-collections";
 import { useProfileImageSource } from "../lib/profile-image-source";
+import { useProfileCollections } from "../lib/use-profile-collections";
 import { useZiipa } from "../provider";
 import type { Category, Comment, Item, RootStack } from "../lib/types";
 import { color, font, styles, themedStyles } from "../theme";
@@ -59,12 +61,13 @@ export function WatchScreen({
   const autoplay = deviceReady && devicePreferences.autoplay && !reducedMotion;
   const { desktop } = useDesktopLayout();
   const insets = useSafeAreaInsets();
-  const [category, setCategory] = useState<Category>(
-    route.params?.category || "music",
-  );
+  const creatorId = route.params?.creatorId;
+  const fromCreator = creatorId !== undefined;
+  const category = route.params?.category ?? (fromCreator ? "all" : "music");
+  const profile = useProfileCollections(creatorId, fromCreator);
   const requestedIdentity = useMemo(
     () => ({}),
-    [route.params?.itemId, session?.access_token],
+    [route.params?.itemId, session?.access_token, creatorId],
   );
   const [remotePost, setRemotePost] = useState<{
     identity: object;
@@ -74,13 +77,13 @@ export function WatchScreen({
     identity: object;
     text: string;
   } | null>(null);
-  const localPost = [...data.items, ...data.drafts].find(
-    (post) => post.id === route.params?.itemId,
-  );
+  const localPost = fromCreator
+    ? undefined
+    : [...data.items, ...data.drafts].find((post) => post.id === route.params?.itemId);
   useEffect(() => {
     let active = true;
     const id = route.params?.itemId;
-    if (id && !localPost && !guest && session) {
+    if (id && !fromCreator && !localPost && !guest && session) {
       void api<Item>(`/api/creator/items/${encodeURIComponent(id)}`)
         .then((item) => {
           if (item.category === "nft") throw new Error("Creation unavailable");
@@ -97,16 +100,39 @@ export function WatchScreen({
     return () => {
       active = false;
     };
-  }, [api, requestedIdentity, !!localPost, guest]);
+  }, [api, requestedIdentity, fromCreator, !!localPost, guest]);
   const requestedPost =
     localPost ||
     (remotePost?.identity === requestedIdentity ? remotePost.item : null);
   const items = useMemo(() => {
-    if (route.params?.itemId && !requestedPost) return [];
-    const all = data.items.filter((i) => inCreativeWorld(i, category));
-    const draft = requestedPost;
-    return draft && !all.some((i) => i.id === draft.id) ? [draft, ...all] : all;
-  }, [data.items, requestedPost, category, route.params?.itemId]);
+    const requestedId = route.params?.itemId;
+    if (fromCreator) {
+      const collection = profile.value;
+      const gallery = creatorGalleryItems(collection, creatorId, category);
+      if (!requestedId || gallery.some((post) => post.id === requestedId)) return gallery;
+
+      // The profile collection is capped. An older published item can still open from its owner's profile.
+      if (session?.user.id === creatorId && collection?.creator.id === creatorId) {
+        const requested = creatorGalleryItems(
+          { ...collection, items: data.drafts.filter((post) => post.id === requestedId) },
+          creatorId,
+          category,
+        );
+        if (requested.length) return [...requested, ...gallery];
+      }
+      return [];
+    }
+    if (requestedId && !requestedPost) return [];
+    const all = category === "all"
+      ? data.items
+      : data.items.filter((item) => inCreativeWorld(item, category));
+    return requestedPost && !all.some((item) => item.id === requestedPost.id)
+      ? [requestedPost, ...all]
+      : all;
+  }, [
+    fromCreator, profile.value, creatorId, category, route.params?.itemId,
+    data.items, data.drafts, requestedPost, session?.user.id,
+  ]);
   const start = Math.max(
     0,
     items.findIndex((i) => i.id === route.params?.itemId),
@@ -156,6 +182,7 @@ export function WatchScreen({
   }, [
     height,
     category,
+    creatorId,
     route.params?.itemId,
     start,
     autoplay,
@@ -234,7 +261,7 @@ export function WatchScreen({
       style={[styles.screen, { backgroundColor: "#000000" }]}
       onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
     >
-      {height > 0 && (
+      {height > 0 && items.length > 0 && (
         <FlatList
           ref={list}
           data={items}
@@ -457,7 +484,7 @@ export function WatchScreen({
           label="Open Studio"
           icon={Menu}
           plain
-          onPress={() => navigation.navigate("Studio", { category })}
+          onPress={() => navigation.navigate("Studio", { category: category === "all" ? undefined : category })}
         />
       </View>
       {!!item && (
@@ -614,7 +641,11 @@ export function WatchScreen({
           }}
         >
           <Text style={styles.heading}>
-            {route.params?.itemId
+            {fromCreator
+              ? profile.loading
+                ? "Loading creator Gallery…"
+                : profile.error || "No creations available in this Gallery"
+              : route.params?.itemId
               ? postLoadError?.identity === requestedIdentity
                 ? postLoadError.text
                 : "Loading creation…"
@@ -639,11 +670,10 @@ export function WatchScreen({
         selected={category}
         onSelect={(id) => {
           if (id === "store") {
-            navigation.navigate("Store");
+            navigation.navigate("Store", creatorId ? { sellerId: creatorId } : undefined);
             return;
           }
           navigation.setParams({ itemId: undefined, category: id });
-          setCategory(id);
           setIndex(0);
         }}
         onInbox={() => navigation.navigate("Utility", { kind: "inbox" })}
@@ -772,6 +802,7 @@ export function WatchScreen({
       item={item}
       navigation={navigation}
       onCreator={openCreator}
+      creatorScope={fromCreator ? { id: creatorId, category: route.params?.category, items } : undefined}
     >
       {viewer}
     </DesktopWatchLayout>
@@ -836,11 +867,13 @@ function DesktopWatchLayout({
   item,
   navigation,
   onCreator,
+  creatorScope,
   children,
 }: {
   item?: Item;
   onCreator: (item: Item) => void;
   navigation: NativeStackScreenProps<RootStack, "Watch">["navigation"];
+  creatorScope?: { id: number; category?: Category; items: Item[] };
   children: ReactNode;
 }) {
   const { contentWidth } = useDesktopLayout();
@@ -854,7 +887,7 @@ function DesktopWatchLayout({
     Math.max(292, width - contextWidth - 76),
   );
   const related = item
-    ? data.items
+    ? (creatorScope?.items ?? data.items)
         .filter(
           (post) =>
             post.id !== item.id &&
@@ -950,7 +983,8 @@ function DesktopWatchLayout({
                     onPress={() =>
                       navigation.navigate("Watch", {
                         itemId: post.id,
-                        category: post.category,
+                        category: creatorScope ? creatorScope.category : post.category,
+                        ...(creatorScope && { creatorId: creatorScope.id }),
                       })
                     }
                     style={desktopWatch.related}

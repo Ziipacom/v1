@@ -482,7 +482,11 @@ def serialize_item(item, session, *, viewer_id=None):
     media = session.get(CreatorMedia, item.data.get('media_id')) if item.data.get('media_id') else None
     media_url = globals()['media_url'](media.id) if media else None
     image = media and media.content_type.startswith('image/')
-    distributions = session.scalars(select(CreatorDistribution).where(CreatorDistribution.item_id == item.id, CreatorDistribution.owner_id == item.owner_id)).all()
+    distributions = []
+    if viewer_id == item.owner_id:
+        distributions = session.scalars(select(CreatorDistribution).where(
+            CreatorDistribution.item_id == item.id, CreatorDistribution.owner_id == item.owner_id,
+        )).all()
     # Raw recognition may include speech removed by a timeline cut. It is an
     # owner's editor track, never public feed or other-viewer metadata.
     data = {key: value for key, value in item.data.items() if key != 'caption_source_cues' or viewer_id == item.owner_id}
@@ -549,20 +553,48 @@ def account_is_discoverable(session, owner_id: int) -> bool:
     return privacy.profile_visibility != 'private' and privacy.discoverable
 
 
+def discovery_owners(session, viewer, prefs, owner_ids):
+    from account_services import AccountState, PrivacyInput
+    from admin_services import AdminUserState
+
+    if not owner_ids:
+        return {}
+    rows = session.execute(select(User, AccountState, CreatorPreferences)
+        .outerjoin(AdminUserState, AdminUserState.user_id == User.id)
+        .outerjoin(AccountState, AccountState.owner_id == User.id)
+        .outerjoin(CreatorPreferences, CreatorPreferences.owner_id == User.id)
+        .where(User.id.in_(owner_ids),
+               or_(AdminUserState.user_id.is_(None), AdminUserState.status == 'active')))
+    visible = {}
+    for owner, state, preferences in rows:
+        privacy = PrivacyInput(**(state.privacy or {})) if state else PrivacyInput()
+        if privacy.profile_visibility == 'private' or not privacy.discoverable:
+            continue
+        if owner.id in prefs['blocked_user_ids'] or owner.name in prefs['blocked_creators']:
+            continue
+        their_prefs = PreferencesInput(**preferences.data) if preferences else PreferencesInput()
+        if viewer.id in their_prefs.blocked_user_ids or viewer.name in their_prefs.blocked_creators:
+            continue
+        visible[owner.id] = owner
+    return visible
+
+
 @router.get('/bootstrap')
 def bootstrap(user: User = Depends(current_user), session: Session = Depends(db)):
     prefs = prefs_for(session, user)
     published = session.scalars(select(CreatorItem).where(CreatorItem.visibility == 'published').order_by(CreatorItem.created_at.desc()).limit(200)).all()
-    published = [i for i in published if i.owner_id == user.id or account_is_discoverable(session, i.owner_id)]
+    community_feeds = session.scalars(select(CreatorFeed).where(CreatorFeed.data['shared'].as_boolean() == True).limit(100)).all()
+    owners = discovery_owners(session, user, prefs,
+        {item.owner_id for item in published} | {feed.owner_id for feed in community_feeds})
     from remix_services import remix_is_visible
-    published = [i for i in published if remix_is_visible(session, i, user.id)]
-    items = [serialize_item(i, session) for i in published] + (CATALOG if settings.enable_demo_catalog and prefs['show_demos'] else [])
+    published = [item for item in published
+                 if (item.owner_id == user.id or item.owner_id in owners) and remix_is_visible(session, item, user.id)]
+    items = [serialize_item(i, session, viewer_id=user.id) for i in published] + (CATALOG if settings.enable_demo_catalog and prefs['show_demos'] else [])
     items = [i for i in items if i.get('creator_id') not in prefs['blocked_user_ids'] and i['creator'] not in prefs['blocked_creators'] and not any(w.lower() in (i['title'] + ' ' + i['description'] + ' ' + ' '.join(i['tags'])).lower() for w in prefs['muted_words'] if w.strip())]
     own = session.scalars(select(CreatorItem).where(CreatorItem.owner_id == user.id).order_by(CreatorItem.created_at.desc())).all()
     feeds = session.scalars(select(CreatorFeed).where(CreatorFeed.owner_id == user.id)).all()
-    community_feeds = session.scalars(select(CreatorFeed).where(CreatorFeed.data['shared'].as_boolean() == True).limit(100)).all()
     distributions = session.scalars(select(CreatorDistribution).where(CreatorDistribution.owner_id == user.id).order_by(CreatorDistribution.updated_at.desc()).limit(200)).all()
-    return {'editor_capabilities': editor_configuration(), 'profile': profile_for(session, user), 'items': items, 'drafts': [serialize_item(i, session, viewer_id=user.id) for i in own], 'preferences': prefs, 'feeds': [{'id': f.id, **f.data} for f in feeds], 'community_feeds': [{'id': f.id, **f.data, 'owner_name': session.get(User, f.owner_id).name} for f in community_feeds if account_is_discoverable(session, f.owner_id)], 'connections': connections_for(user, session), 'distributions': [serialize_distribution(d) for d in distributions]}
+    return {'editor_capabilities': editor_configuration(), 'profile': profile_for(session, user), 'items': items, 'drafts': [serialize_item(i, session, viewer_id=user.id) for i in own], 'preferences': prefs, 'feeds': [{'id': f.id, **f.data} for f in feeds], 'community_feeds': [{'id': f.id, **f.data, 'owner_name': owners[f.owner_id].name} for f in community_feeds if f.owner_id in owners], 'connections': connections_for(user, session), 'distributions': [serialize_distribution(d) for d in distributions]}
 
 
 def save_item(data, session, user, row=None):

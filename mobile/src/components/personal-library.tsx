@@ -194,7 +194,7 @@ export function NetworkLibrary({
   const providers = Object.keys(networkInfo) as (keyof typeof networkInfo)[];
   return (
     <LibrarySection
-      title="By Network Syncs"
+      title="Network Syncs"
       count={loading || error ? undefined : media.length}
       initiallyOpen={false}
     >

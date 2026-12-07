@@ -219,7 +219,13 @@ def test_creator_overlays_connections_and_distribution_status(client, tmp_path, 
     state = client.get('/api/creator/bootstrap').json()
     assert len(state['connections']) == 6
     assert {job['provider'] for job in state['distributions']} == {'instagram', 'tiktok'}
+    own_item = next(row for row in state['items'] if row['id'] == item['id'])
+    assert {job['provider'] for job in own_item['distribution']} == {'instagram', 'tiktok'}
     assert client.post(f"/api/creator/items/{item['id']}/distribute", json={'providers': ['instagram', 'instagram']}).status_code == 422
+    client.cookies.clear()
+    register_creator(client, 'distribution-viewer@example.com')
+    feed = client.get('/api/creator/bootstrap').json()['items']
+    assert next(row for row in feed if row['id'] == item['id'])['distribution'] == []
 
 
 def native_headers(client, email='native@example.com', name='Native Creator'):
@@ -276,6 +282,7 @@ def test_native_block_report_and_moderator_removal(client, tmp_path, monkeypatch
     assert client.get(upload['url'], headers=viewer).status_code == 200
     # Reverse blocks hide the post itself, including its comment endpoint.
     assert client.post('/api/safety/block', headers=owner, json={'user_id': viewer_id}).status_code == 200
+    assert not any(i['id'] == item['id'] for i in client.get('/api/creator/bootstrap', headers=viewer).json()['items'])
     assert client.post(f"/api/creator/items/{item['id']}/comments", headers=viewer, json={'body': 'Cannot contact'}).status_code == 404
     assert client.get(f"/api/creator/profiles/{owner_id}", headers=viewer).status_code == 404
     mod = native_headers(client, 'moderator@example.com', 'Moderator')

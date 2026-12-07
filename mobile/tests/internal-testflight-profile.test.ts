@@ -164,8 +164,8 @@ const mutations: [string, (eas: any) => void][] = [
   ["falsely declared export compliance", (eas) => (eas.build[scope].env.ZIIPA_TESTFLIGHT_EXPORT_COMPLIANCE = "exempt")],
 ];
 
-// EAS resolves platform-level fields after parent/base fields. This pinned
-// scope intentionally forbids adding any iOS override without a new review.
+// EAS resolves platform settings after the base profile. Only the pinned
+// production image is inherited, with no additional iOS settings.
 for (const parent of ["production", scope]) {
   for (const [name, value] of [
     ["simulator", true],

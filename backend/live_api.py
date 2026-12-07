@@ -17,7 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
-from app import Base, User, current_user, db, guard
+from app import Base, User, current_user, db, guard, settings
 
 
 class LiveSettings(BaseSettings):
@@ -40,6 +40,7 @@ MAX_RESPONSE_BYTES = 256 * 1024
 VERIFIED_SECONDS = 20
 PROVIDER_TIMEOUT_SECONDS = 12
 CDN_HOSTS = frozenset({'playback.livepeer.studio', 'livepeercdn.studio', 'livepeercdn.com', 'lp-playback.studio'})
+PROVIDER_RETIRED_DETAIL = 'Live broadcasting is unavailable while Ziipa changes streaming providers.'
 
 
 def now():
@@ -99,11 +100,20 @@ class TwitchDestinationInput(BaseModel):
     expected_target_id: str | None = Field(default=None, pattern=r'^[0-9]{1,30}$')
 
 
+def livepeer_studio_retired():
+    # The hosted Studio service, including its API and playback, is retired.
+    # Keep the legacy contract available to the isolated local test harness.
+    # https://livepeer.studio/
+    return settings.environment not in ('development', 'test')
+
+
 def configured():
-    return bool(config.livepeer_api_key.get_secret_value().strip())
+    return not livepeer_studio_retired() and bool(config.livepeer_api_key.get_secret_value().strip())
 
 
 def require_provider():
+    if livepeer_studio_retired():
+        raise HTTPException(503, PROVIDER_RETIRED_DETAIL)
     if not configured():
         raise HTTPException(409, 'Livepeer is not configured on the Ziipa API. An administrator must set LIVEPEER_API_KEY before public broadcasting is available.')
 
@@ -247,8 +257,9 @@ DETAILS = {
 
 
 def serialize(row, owner=True):
+    retired = livepeer_studio_retired()
     status = row.status
-    live = status == 'live' and row.publish_enabled and is_fresh(row)
+    live = not retired and status == 'live' and row.publish_enabled and is_fresh(row)
     if status == 'live' and not live:
         status = 'unknown'
     value = {'id': row.id, 'title': row.title, 'description': row.description,
@@ -256,7 +267,7 @@ def serialize(row, owner=True):
              'playback_url': row.playback_url if live else None,
              'created_at': row.created_at.isoformat(),
              'checked_at': row.checked_at.isoformat() if row.checked_at else None,
-             'detail': DETAILS.get(status, DETAILS['unknown'])}
+             'detail': PROVIDER_RETIRED_DETAIL if retired and status != 'ended' else DETAILS.get(status, DETAILS['unknown'])}
     if owner:
         value.update(record=row.record, request_id=row.request_id, ended_at=row.ended_at.isoformat() if row.ended_at else None)
     return value
@@ -272,7 +283,7 @@ async def read_provider_stream(row):
 
 
 async def refresh_stream(row):
-    if row.status == 'ended' or not row.provider_id:
+    if livepeer_studio_retired() or row.status == 'ended' or not row.provider_id:
         return
     try:
         raw = await read_provider_stream(row)
@@ -322,10 +333,16 @@ async def refresh_stream(row):
 
 @router.get('/config')
 def live_config():
-    return {'configured': configured(), 'provider': 'livepeer', 'browser_ingest': 'whip',
-            'native_ingest': 'whip', 'external_encoder_supported': True, 'twitch_simulcast': True, 'poll_interval_seconds': 10,
-            'detail': ('Livepeer is configured. Starting enables public ingest; camera preview alone is not a broadcast.' if configured()
-                       else 'Public broadcasting requires LIVEPEER_API_KEY on the Ziipa API. Camera recording remains private.')}
+    ready = configured()
+    retired = livepeer_studio_retired()
+    detail = 'Public broadcasting is unavailable. Camera recording remains private.'
+    if retired:
+        detail = PROVIDER_RETIRED_DETAIL
+    elif ready:
+        detail = 'Start a broadcast when you are ready to go live.'
+    return {'configured': ready, 'provider': 'livepeer', 'browser_ingest': 'whip',
+            'native_ingest': 'whip', 'external_encoder_supported': not retired, 'twitch_simulcast': not retired,
+            'poll_interval_seconds': 10, 'detail': detail}
 
 
 @router.get('/streams')
@@ -526,6 +543,7 @@ async def set_twitch_destination(stream_id: uuid.UUID, data: TwitchDestinationIn
             session.commit()
         return destination_receipt(destination)
     public_action_owner(session, owner_id)
+    require_provider()
     if data.consent is not True:
         raise HTTPException(422, 'Approve transmitting this public broadcast to your selected Twitch channel via Livepeer.')
     if not data.expected_target_id:
@@ -609,6 +627,7 @@ async def set_twitch_destination(stream_id: uuid.UUID, data: TwitchDestinationIn
 async def ingest(stream_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
     row = owned(session, stream_id, user)
     public_action_owner(session, user.id)
+    require_provider()
     from account_services import AccountState, PrivacyInput
     account = session.get(AccountState, user.id)
     privacy = PrivacyInput(**(account.privacy or {})) if account else PrivacyInput()
@@ -635,6 +654,8 @@ async def end_stream(stream_id: uuid.UUID, user: User = Depends(current_user), s
         await cleanup_broadcast_destinations(session, row)
         session.commit()
         return serialize(row)
+    if livepeer_studio_retired():
+        raise HTTPException(503, PROVIDER_RETIRED_DETAIL)
     if not row.provider_id:
         raise HTTPException(409, 'Provider creation is unresolved. An administrator must reconcile the request in Livepeer; no safe end operation is available yet.')
     row.publish_enabled, row.playback_url, row.status, row.checked_at = False, None, 'ending', None
@@ -685,6 +706,8 @@ def public_visible(session, row, viewer, discovery=False):
 
 @router.get('/public', dependencies=[Depends(guard)])
 def public_streams(viewer: User | None = Depends(optional_viewer), session: Session = Depends(db)):
+    if livepeer_studio_retired():
+        return []
     # Bounded cache of owner-verified states. Stale entries disappear; no
     # unauthenticated fan-out to all provider streams on every feed request.
     rows = session.scalars(select(LiveStream).where(LiveStream.publish_enabled.is_(True), LiveStream.status == 'live',
@@ -694,6 +717,8 @@ def public_streams(viewer: User | None = Depends(optional_viewer), session: Sess
 
 @router.get('/public/{stream_id}', dependencies=[Depends(guard)])
 async def public_stream(stream_id: uuid.UUID, viewer: User | None = Depends(optional_viewer), session: Session = Depends(db)):
+    if livepeer_studio_retired():
+        raise HTTPException(503, PROVIDER_RETIRED_DETAIL)
     row = session.scalar(select(LiveStream).where(LiveStream.id == str(stream_id), LiveStream.publish_enabled.is_(True)).with_for_update())
     if not row or not public_visible(session, row, viewer):
         raise HTTPException(404, 'Public broadcast is unavailable.')

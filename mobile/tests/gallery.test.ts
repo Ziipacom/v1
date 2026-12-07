@@ -35,6 +35,70 @@ const creation = (
   ...changes,
 });
 
+test("Opening a creator Gallery post keeps Watch on that creator's published media", () => {
+  const own = creation("own", "music", { creator_id: 7 });
+  const other = creation("other", "music", { creator_id: 8 });
+  const next = creation("next", "games", { creator_id: 7 });
+  const related = creation("related", "music", { creator_id: 7, title: "Related creation" });
+  const draft = creation("draft", "music", { creator_id: 7, visibility: "draft" });
+  const profile = { creator: { id: 7, name: "Creator" }, access: "allowed" as const, items: [own, other, next, draft] };
+  assert.deepEqual(gallery.creatorGalleryItems(profile, 8, "all"), []);
+
+  const galleryScreen = galleryUI("screens/creator-gallery", { params: { creatorId: 7 }, profile });
+  const slider = galleryScreen.render("CreatorGalleryScreen").find((node) => node.type === "GallerySlider")!;
+  assert.deepEqual(slider.props.items.map((post: Item) => post.id), ["own", "next"]);
+  slider.props.onOpen(own);
+  assert.deepEqual(galleryScreen.navigations, [
+    ["Watch", { creatorId: 7, itemId: "own", category: undefined }],
+  ]);
+
+  const watch = galleryUI("screens/watch", {
+    params: { creatorId: 7, itemId: "own" },
+    items: [own, other],
+    profile,
+  });
+  watch.render("WatchScreen").find((node) => node.props.onLayout)!.props.onLayout({
+    nativeEvent: { layout: { height: 550 } },
+  });
+  const player = watch.render("WatchScreen").find((node) => node.type === "FlatList")!;
+  assert.deepEqual(player.props.data.map((post: Item) => post.id), ["own", "next"]);
+  watch.route.params = { creatorId: 7, itemId: "other" };
+  assert.equal(watch.render("WatchScreen").some((node) => node.type === "FlatList"), false);
+
+  const desktop = galleryUI("screens/watch", {
+    desktop: true,
+    params: { creatorId: 7, itemId: "own" },
+    items: [own, other],
+    profile: { ...profile, items: [own, other, related] },
+  });
+  const recommendations = desktop.render("WatchScreen").filter((node) =>
+    node.type === "Pressable" && /^Watch /.test(node.props.accessibilityLabel || ""),
+  );
+  assert.deepEqual(recommendations.map((node) => node.props.accessibilityLabel), ["Watch Related creation"]);
+  recommendations[0].props.onPress();
+  assert.deepEqual(desktop.navigations, [
+    ["Watch", { creatorId: 7, itemId: "related", category: undefined }],
+  ]);
+});
+
+test("An owner can reopen an older published creation outside the Gallery collection", () => {
+  const older = creation("older", "music", { creator_id: 1 });
+  const newer = creation("newer", "music", { creator_id: 1 });
+  const draft = creation("private", "music", { creator_id: 1, visibility: "draft" });
+  const watch = galleryUI("screens/watch", {
+    params: { creatorId: 1, itemId: older.id },
+    drafts: [older, draft],
+    profile: { creator: { id: 1, name: "Owner" }, access: "allowed", items: [newer] },
+  });
+  watch.render("WatchScreen").find((node) => node.props.onLayout)!.props.onLayout({
+    nativeEvent: { layout: { height: 550 } },
+  });
+  const player = watch.render("WatchScreen").find((node) => node.type === "FlatList")!;
+  assert.deepEqual(player.props.data.map((post: Item) => post.id), ["older", "newer"]);
+  watch.route.params = { creatorId: 1, itemId: draft.id };
+  assert.equal(watch.render("WatchScreen").some((node) => node.type === "FlatList"), false);
+});
+
 test("All Gallery creations spans every world while explicit icon filters keep Music and Film together", () => {
   const source = [
     creation("game", "games"),
@@ -74,6 +138,8 @@ function galleryUI(
     desktop?: boolean;
     params?: Record<string, unknown>;
     items?: Item[];
+    drafts?: Item[];
+    profile?: Parameters<typeof gallery.creatorGalleryItems>[0];
     runEffects?: boolean;
     width?: number;
     appearance?: "dark" | "light";
@@ -173,6 +239,7 @@ function galleryUI(
         View: "View",
         Text: "Text",
         TextInput: "TextInput",
+        FlatList: "FlatList",
         Pressable: "Pressable",
         ScrollView: "ScrollView",
         ActivityIndicator: "ActivityIndicator",
@@ -225,7 +292,8 @@ function galleryUI(
     if (name === "../provider")
       return {
         useZiipa: () => ({
-          data: { items: options.items || [], preferences: { saved: [] } },
+          data: { items: options.items || [], drafts: options.drafts || [], preferences: { saved: [], liked: [] } },
+          session: { user: { id: 1 }, access_token: "fixture" },
           guest: false,
           refresh: () => refreshes++,
           refreshing: false,
@@ -250,6 +318,14 @@ function galleryUI(
         }),
       };
     if (name === "../lib/discovery-feed") return discoveryFeed;
+    if (name === "../lib/use-profile-collections")
+      return { useProfileCollections: () => ({ value: options.profile }) };
+    if (name === "../lib/profile-collections") return { creatorProfileParams: () => null };
+    if (name === "../lib/profile-image-source") return { useProfileImageSource: () => null };
+    if (name.endsWith("/reel-media")) return { ReelMedia: "ReelMedia" };
+    if (name.endsWith("/photo-steps")) return { PhotoSteps: "PhotoSteps" };
+    if (name.endsWith("/remix-panel"))
+      return { RemixAttribution: "RemixAttribution", RemixPanel: "RemixPanel" };
     if (name.endsWith("/discovery-network-card"))
       return {
         DiscoveryNetworkCard: "DiscoveryNetworkCard",

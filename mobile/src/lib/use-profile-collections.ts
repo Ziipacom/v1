@@ -4,12 +4,12 @@ import { useZiipa } from "../provider";
 import { discoveryConnectionIdentity } from "./discovery-feed";
 import type { ProfileCollections } from "./profile-collections";
 
-export function useProfileCollections(creatorId?: number) {
+export function useProfileCollections(creatorId?: number, enabled = true) {
   const { api, session, guest, data } = useZiipa();
   const connectionKey = discoveryConnectionIdentity(data.connections);
   const identity = useMemo(
     () => ({}),
-    [session?.access_token, guest, creatorId, connectionKey],
+    [session?.access_token, guest, creatorId, connectionKey, enabled],
   );
   const [receipt, setReceipt] = useState<{
     identity: object;
@@ -20,7 +20,7 @@ export function useProfileCollections(creatorId?: number) {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      if (!guest && session) {
+      if (enabled && !guest && session) {
         void api<ProfileCollections>(
           creatorId
             ? `/api/creator/profiles/${creatorId}`
@@ -55,7 +55,7 @@ export function useProfileCollections(creatorId?: number) {
   return {
     value: receipt?.identity === identity ? receipt.value : undefined,
     error: receipt?.identity === identity ? receipt.error : undefined,
-    loading: !!session && !guest && receipt?.identity !== identity,
+    loading: enabled && !!session && !guest && receipt?.identity !== identity,
     reload: () => setRevision((value) => value + 1),
   };
 }

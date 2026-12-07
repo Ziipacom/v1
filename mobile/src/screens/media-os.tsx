@@ -12,13 +12,13 @@ import {
 } from "react";
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
@@ -60,7 +60,6 @@ import { useDesktopLayout } from "../components/desktop-layout";
 import { ApiError } from "../lib/api";
 import { createAutomationChatController } from "../lib/automation-chat";
 import { useAutomationDictation } from "../lib/automation-dictation";
-import { horizontalMouseDrag } from "../lib/horizontal-mouse-drag";
 import {
   authorizationHeaders,
   limitedStoreBeta,
@@ -408,7 +407,9 @@ export function MediaOSScreen({
   const { session, forgetSession } = useZiipa();
   const { desktop } = useDesktopLayout();
   const focused = useIsFocused();
+  const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<WorkspaceTab>(route.params?.tab || "Overview");
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
   const [loading, setLoading] = useState(false);
@@ -476,16 +477,16 @@ export function MediaOSScreen({
   const chatController = useRef(createAutomationChatController()).current;
   const chatIdentity = useRef({});
   const contentScroll = useRef<ScrollView>(null);
-  const tabsScroll = useRef<ScrollView>(null);
   useEffect(() => {
-    if (Platform.OS !== "web" || !focused) return;
-    const node = tabsScroll.current?.getScrollableNode() as HTMLElement | null;
-    return node ? horizontalMouseDrag(node) : undefined;
+    if (!focused) {
+      setToolsOpen(false);
+      setAgentMenuOpen(false);
+    }
   }, [focused]);
   const mutationLock = useRef(false);
   const dictation = useAutomationDictation({
     owner: session?.access_token,
-    enabled: focused && !!session && !assistantBusy && !busy,
+    enabled: focused && toolsOpen && !!session && !assistantBusy && !busy,
     value: assistantDraft,
     onChange: setAssistantDraft,
     maxLength: 3000,
@@ -702,6 +703,18 @@ export function MediaOSScreen({
       }
     }
   };
+  const closeTools = () => {
+    dictation.cancel();
+    setAgentMenuOpen(false);
+    setToolsOpen(false);
+  };
+  const selectToolTab = (next: WorkspaceTab) => {
+    setNotice("");
+    closeTools();
+    setTab(next);
+    if (desktop) navigation.setParams({ tab: next });
+  };
+
   const sendAssistantMessage = (projectId: string | null = null) => {
     if (busy || assistantBusy || dictation.listening || dictation.pending)
       return Promise.resolve(false);
@@ -717,7 +730,7 @@ export function MediaOSScreen({
         owner.current === token && chatIdentity.current === identity,
       post: (body) =>
         api<AssistantReply>("/api/os/assistant/messages", "POST", body),
-      open: () => setTab("Assistant"),
+      open: () => selectToolTab("Assistant"),
       busy: setAssistantSending,
       error: setAssistantError,
       accepted: () =>
@@ -726,6 +739,8 @@ export function MediaOSScreen({
     });
   };
   const openItem = (item: Item) => navigation.navigate("Composer", { item });
+  const activeSection =
+    agentOSSections.find((section) => section.tab === tab)?.label ?? tab;
   return (
     <View style={styles.screen}>
       {desktop ? (
@@ -756,408 +771,17 @@ export function MediaOSScreen({
           </View>
           <Text style={styles.small}>{desktopTitles[tab].detail}</Text>
         </View>
-      ) : (
-        <View
-          style={{
-            paddingHorizontal: 20,
-            paddingVertical: 14,
-            borderBottomWidth: 1,
-            borderColor: color.border,
-            gap: 8,
-          }}
-        >
-          <View style={styles.between}>
-            <Text
-              style={
-                isAgentOSTab(tab)
-                  ? [styles.heading, { fontSize: 22 }]
-                  : styles.eyebrow
-              }
-            >
-              {isAgentOSTab(tab) ? "Agent OS" : "YOUR PERSONAL MEDIA OS"}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Refresh workspace"
-              disabled={busy || loading || !session}
-              onPress={() => void load()}
-              style={{ padding: 8 }}
-            >
-              <RefreshCw color={color.lime} size={20} />
-            </Pressable>
-          </View>
-          {!isAgentOSTab(tab) ? (
-            <>
-              <Text style={[styles.heading, { fontSize: 29 }]}>
-                Your creative world, connected.
-              </Text>
-              <Text style={styles.small}>
-                Media, memory, plans and a helping hand in one private
-                workspace.
-              </Text>
-              <View
-                accessibilityRole="toolbar"
-                accessibilityLabel="Automate tools"
-                testID="media-os-automate-actions"
-                style={{ flexDirection: "row", gap: 6 }}
-              >
-                {[
-                  {
-                    label: "Campaigns",
-                    description: "Campaigns · create, review and distribute",
-                    icon: Megaphone,
-                    onPress: () => navigation.navigate("Campaigns"),
-                  },
-                  {
-                    label: "Calendar",
-                    description: "Calendar · schedules and stream preflight",
-                    icon: CalendarClock,
-                    onPress: () => navigation.navigate("Calendar"),
-                  },
-                  {
-                    label: "Recordings",
-                    description: "Recordings · private VODs and clips",
-                    icon: Clapperboard,
-                    onPress: () => navigation.navigate("Recordings"),
-                  },
-                  ...(session
-                    ? [
-                        {
-                          label: "Updates",
-                          description: "Notifications & devices",
-                          icon: Bell,
-                          onPress: () => navigation.navigate("Notifications"),
-                        },
-                      ]
-                    : []),
-                ].map(({ label, description, icon: Icon, onPress }) => (
-                  <Pressable
-                    key={label}
-                    accessibilityRole="button"
-                    accessibilityLabel={description}
-                    onPress={onPress}
-                    style={({ pressed }) => ({
-                      flex: 1,
-                      minWidth: 0,
-                      minHeight: 60,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 5,
-                      paddingHorizontal: 3,
-                      paddingVertical: 8,
-                      borderRadius: 14,
-                      borderWidth: 1,
-                      borderColor: color.border,
-                      backgroundColor: color.panel,
-                      opacity: pressed ? 0.7 : 1,
-                    })}
-                  >
-                    <Icon size={20} color={color.text} />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.small,
-                        {
-                          fontSize: 11,
-                          lineHeight: 14,
-                          textAlign: "center",
-                          color: color.text,
-                        },
-                      ]}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-            </>
-          ) : null}
-          <View
-            testID="media-os-automation-chat"
-            style={{
-              minHeight: 52,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              padding: 4,
-              borderRadius: 28,
-              borderWidth: 1,
-              borderColor: color.border,
-              backgroundColor: color.panel,
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                assistantDraft.trim()
-                  ? "Send to Ziipa AI"
-                  : "Open Ziipa AI chat"
-              }
-              accessibilityState={{
-                disabled:
-                  !session ||
-                  busy ||
-                  assistantBusy ||
-                  dictation.listening ||
-                  dictation.pending,
-                busy: assistantSending,
-              }}
-              disabled={
-                !session ||
-                busy ||
-                assistantBusy ||
-                dictation.listening ||
-                dictation.pending
-              }
-              onPress={() => {
-                if (assistantDraft.trim()) void sendAssistantMessage();
-                else setTab("Assistant");
-              }}
-              style={({ pressed }) => ({
-                width: 44,
-                height: 44,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 24,
-                backgroundColor: color.purple,
-                opacity: pressed ? 0.7 : !session || busy ? 0.5 : 1,
-              })}
-            >
-              {assistantSending ? (
-                <ActivityIndicator color="white" size="small" />
-              ) : (
-                <Sparkles size={20} color="white" />
-              )}
-            </Pressable>
-            <TextInput
-              accessibilityLabel="Ask Ziipa to Automate"
-              placeholder="Ask Ziipa to Automate..."
-              placeholderTextColor={color.faint}
-              value={assistantDraft}
-              editable={!!session && !busy && !assistantBusy}
-              onChangeText={(text) => {
-                dictation.cancel();
-                setAssistantDraft(text);
-              }}
-              maxLength={3000}
-              returnKeyType="send"
-              onSubmitEditing={() => {
-                if (dictation.listening) dictation.stop();
-                else void sendAssistantMessage();
-              }}
-              style={[
-                styles.body,
-                {
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 44,
-                  paddingVertical: 8,
-                  fontSize: 13,
-                  color: color.text,
-                },
-              ]}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                dictation.listening ? "Stop voice input" : "Use voice to type"
-              }
-              accessibilityHint="Use your device's speech service, then review the text before sending."
-              accessibilityState={{
-                disabled:
-                  !session || busy || assistantBusy || dictation.pending,
-                busy: dictation.pending,
-                selected: dictation.listening,
-              }}
-              disabled={!session || busy || assistantBusy || dictation.pending}
-              onPress={() => {
-                if (dictation.listening) dictation.stop();
-                else void dictation.start();
-              }}
-              style={({ pressed }) => ({
-                width: 44,
-                height: 44,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed
-                  ? 0.7
-                  : !session || busy || assistantBusy
-                    ? 0.5
-                    : 1,
-              })}
-            >
-              {dictation.pending ? (
-                <ActivityIndicator size="small" color={color.muted} />
-              ) : (
-                <Mic
-                  size={20}
-                  color={dictation.listening ? color.lime : color.text}
-                />
-              )}
-            </Pressable>
-          </View>
-          {dictation.listening ? (
-            <Text accessibilityLiveRegion="polite" style={styles.small}>
-              Listening… tap the microphone to finish.
-            </Text>
-          ) : null}
-          {dictation.error ? (
-            <Text accessibilityRole="alert" style={styles.small}>
-              {dictation.error}
-            </Text>
-          ) : null}
-        </View>
-      )}
-      <ScrollView
-        ref={tabsScroll}
-        testID="media-os-tabs"
-        horizontal
-        nestedScrollEnabled
-        directionalLockEnabled
-        alwaysBounceHorizontal={false}
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator
-        style={{
-          width: "100%",
-          maxWidth: "100%",
-          minWidth: 0,
-          flexGrow: 0,
-          flexShrink: 0,
-          height: desktop ? 54 : 70,
-          minHeight: desktop ? 54 : 70,
-        }}
-        contentContainerStyle={{
-          gap: 8,
-          padding: desktop ? 8 : 14,
-          paddingHorizontal: desktop ? 24 : 14,
-          alignItems: "center",
-        }}
-      >
-        {tabs.map((value) =>
-          value === "Agent OS" ? (
-            <Pressable
-              key={value}
-              accessibilityRole="button"
-              accessibilityLabel="Agent OS"
-              aria-expanded={agentMenuOpen}
-              aria-controls={agentMenuOpen ? "agent-os-menu" : undefined}
-              accessibilityState={{
-                expanded: agentMenuOpen,
-                selected: isAgentOSTab(tab),
-              }}
-              onPress={() => setAgentMenuOpen((open) => !open)}
-              style={{
-                minHeight: desktop ? 34 : 42,
-                paddingHorizontal: desktop ? 12 : 15,
-                paddingVertical: desktop ? 8 : 10,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                borderRadius: desktop ? 7 : 22,
-                borderWidth: 1,
-                borderColor: isAgentOSTab(tab) ? color.purple : color.border,
-                backgroundColor: isAgentOSTab(tab) ? color.purple : color.panel,
-              }}
-            >
-              <Text
-                style={{
-                  fontFamily: font.medium,
-                  fontSize: 13,
-                  color: isAgentOSTab(tab) ? color.onAccent : color.text,
-                }}
-              >
-                Agent OS
-              </Text>
-              {agentMenuOpen ? (
-                <ChevronUp
-                  size={14}
-                  color={isAgentOSTab(tab) ? color.onAccent : color.muted}
-                />
-              ) : (
-                <ChevronDown
-                  size={14}
-                  color={isAgentOSTab(tab) ? color.onAccent : color.muted}
-                />
-              )}
-            </Pressable>
-          ) : (
-            <Pill
-              key={value}
-              title={value}
-              active={tab === value}
-              onPress={() => {
-                setNotice("");
-                setAgentMenuOpen(false);
-                setTab(value);
-                if (desktop) navigation.setParams({ tab: value });
-              }}
-            />
-          ),
-        )}
-      </ScrollView>
-      {agentMenuOpen ? (
-        <View
-          testID="agent-os-menu"
-          nativeID="agent-os-menu"
-          style={{
-            marginHorizontal: desktop ? 24 : 18,
-            marginBottom: 10,
-            padding: 6,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: color.border,
-            backgroundColor: color.panel,
-            flexDirection: "row",
-            flexWrap: "wrap",
-            gap: 4,
-          }}
-        >
-          {agentOSSections.map((section) => (
-            <Pressable
-              key={section.tab}
-              accessibilityRole="button"
-              accessibilityLabel={`Agent OS ${section.label}`}
-              accessibilityState={{ selected: tab === section.tab }}
-              onPress={() => {
-                setNotice("");
-                setTab(section.tab);
-                setAgentMenuOpen(false);
-                if (desktop) navigation.setParams({ tab: section.tab });
-              }}
-              style={{
-                flexBasis: "47%",
-                flexGrow: 1,
-                minHeight: 40,
-                borderRadius: 8,
-                justifyContent: "center",
-                paddingHorizontal: 14,
-                backgroundColor:
-                  tab === section.tab ? color.purple : "transparent",
-              }}
-            >
-              <Text
-                style={{
-                  fontFamily: font.medium,
-                  fontSize: 14,
-                  color: tab === section.tab ? color.onAccent : color.text,
-                }}
-              >
-                {section.label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
       ) : null}
       <ScrollView
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
         ref={contentScroll}
         showsVerticalScrollIndicator={false}
-
+        style={{ flex: 1 }}
         contentContainerStyle={{
           paddingHorizontal: desktop ? 24 : 18,
-          paddingTop: desktop ? 12 : 0,
-          paddingBottom: 45,
+          paddingTop: 12,
+          paddingBottom: 24,
           gap: 18,
           width: "100%",
           maxWidth: desktop ? 1440 : 980,
@@ -1330,6 +954,389 @@ export function MediaOSScreen({
           </View>
         )}
       </ScrollView>
+      <View
+        style={{
+          alignItems: "center",
+          paddingHorizontal: 16,
+          paddingTop: 6,
+          paddingBottom: desktop ? 10 : Math.max(insets.bottom, 10),
+        }}
+      >
+        <Pressable
+          testID="media-os-open-tools"
+          accessibilityRole="button"
+          accessibilityLabel="Open Media OS menu"
+          accessibilityHint={`Current section ${activeSection}`}
+          accessibilityState={{ expanded: toolsOpen }}
+          onPress={() => setToolsOpen(true)}
+          style={({ pressed }) => ({
+            minHeight: 44,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 9,
+            paddingHorizontal: 15,
+            borderRadius: 22,
+            borderWidth: 1,
+            borderColor: color.border,
+            backgroundColor: color.panel,
+            opacity: pressed ? 0.75 : 1,
+          })}
+        >
+          <Text style={styles.label}>Workspace menu</Text>
+          <Text style={styles.small}>{activeSection}</Text>
+          <ChevronUp size={17} color={color.text} />
+        </Pressable>
+      </View>
+      {toolsOpen ? (
+        <Sheet title="Media OS menu" onClose={closeTools} maxWidth={640}>
+          <View
+            accessibilityRole="toolbar"
+            accessibilityLabel="Automate tools"
+            testID="media-os-automate-actions"
+            style={{ flexDirection: "row", gap: 6 }}
+          >
+            {[
+              {
+                label: "Campaigns",
+                description: "Campaigns · create, review and distribute",
+                icon: Megaphone,
+                onPress: () => navigation.navigate("Campaigns"),
+              },
+              {
+                label: "Calendar",
+                description: "Calendar · schedules and stream preflight",
+                icon: CalendarClock,
+                onPress: () => navigation.navigate("Calendar"),
+              },
+              {
+                label: "Recordings",
+                description: "Recordings · private VODs and clips",
+                icon: Clapperboard,
+                onPress: () => navigation.navigate("Recordings"),
+              },
+              ...(session
+                ? [
+                    {
+                      label: "Updates",
+                      description: "Notifications & devices",
+                      icon: Bell,
+                      onPress: () => navigation.navigate("Notifications"),
+                    },
+                  ]
+                : []),
+            ].map(({ label, description, icon: Icon, onPress }) => (
+              <Pressable
+                key={label}
+                accessibilityRole="button"
+                accessibilityLabel={description}
+                onPress={() => {
+                  closeTools();
+                  onPress();
+                }}
+                style={({ pressed }) => ({
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 60,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 5,
+                  paddingHorizontal: 3,
+                  paddingVertical: 8,
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: color.border,
+                  backgroundColor: color.panel,
+                  opacity: pressed ? 0.7 : 1,
+                })}
+              >
+                <Icon size={20} color={color.text} />
+                <Text
+                  style={[
+                    styles.small,
+                    {
+                      fontSize: 11,
+                      lineHeight: 14,
+                      textAlign: "center",
+                      color: color.text,
+                    },
+                  ]}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View
+            testID="media-os-automation-chat"
+            style={{
+              minHeight: 52,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              padding: 4,
+              borderRadius: 28,
+              borderWidth: 1,
+              borderColor: color.border,
+              backgroundColor: color.panel,
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                assistantDraft.trim()
+                  ? "Send to Ziipa AI"
+                  : "Open Ziipa AI chat"
+              }
+              accessibilityState={{
+                disabled:
+                  !session ||
+                  busy ||
+                  assistantBusy ||
+                  dictation.listening ||
+                  dictation.pending,
+                busy: assistantSending,
+              }}
+              disabled={
+                !session ||
+                busy ||
+                assistantBusy ||
+                dictation.listening ||
+                dictation.pending
+              }
+              onPress={() => {
+                if (assistantDraft.trim()) void sendAssistantMessage();
+                else selectToolTab("Assistant");
+              }}
+              style={({ pressed }) => ({
+                width: 44,
+                height: 44,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 24,
+                backgroundColor: color.purple,
+                opacity: pressed ? 0.7 : !session || busy ? 0.5 : 1,
+              })}
+            >
+              {assistantSending ? (
+                <ActivityIndicator color="white" size="small" />
+              ) : (
+                <Sparkles size={20} color="white" />
+              )}
+            </Pressable>
+            <TextInput
+              accessibilityLabel="Ask Ziipa to Automate"
+              placeholder="Ask Ziipa to Automate..."
+              placeholderTextColor={color.faint}
+              value={assistantDraft}
+              editable={!!session && !busy && !assistantBusy}
+              onChangeText={(text) => {
+                dictation.cancel();
+                setAssistantDraft(text);
+              }}
+              maxLength={3000}
+              returnKeyType="send"
+              onSubmitEditing={() => {
+                if (dictation.listening) dictation.stop();
+                else void sendAssistantMessage();
+              }}
+              style={[
+                styles.body,
+                {
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 44,
+                  paddingVertical: 8,
+                  fontSize: 13,
+                  color: color.text,
+                },
+              ]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                dictation.listening ? "Stop voice input" : "Use voice to type"
+              }
+              accessibilityHint="Use your device's speech service, then review the text before sending."
+              accessibilityState={{
+                disabled:
+                  !session || busy || assistantBusy || dictation.pending,
+                busy: dictation.pending,
+                selected: dictation.listening,
+              }}
+              disabled={!session || busy || assistantBusy || dictation.pending}
+              onPress={() => {
+                if (dictation.listening) dictation.stop();
+                else void dictation.start();
+              }}
+              style={({ pressed }) => ({
+                width: 44,
+                height: 44,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed
+                  ? 0.7
+                  : !session || busy || assistantBusy
+                    ? 0.5
+                    : 1,
+              })}
+            >
+              {dictation.pending ? (
+                <ActivityIndicator size="small" color={color.muted} />
+              ) : (
+                <Mic
+                  size={20}
+                  color={dictation.listening ? color.lime : color.text}
+                />
+              )}
+            </Pressable>
+          </View>
+          {dictation.listening ? (
+            <Text accessibilityLiveRegion="polite" style={styles.small}>
+              Listening… tap the microphone to finish.
+            </Text>
+          ) : null}
+          {dictation.error ? (
+            <Text accessibilityRole="alert" style={styles.small}>
+              {dictation.error}
+            </Text>
+          ) : null}
+          <View
+            testID="media-os-tabs"
+            accessibilityLabel="Workspace sections"
+            style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
+          >
+            {tabs.map((value) => (
+              <View
+                key={value}
+                style={{
+                  flexBasis: desktop ? "22%" : "47%",
+                  flexGrow: 1,
+                  minWidth: 0,
+                }}
+              >
+                {value === "Agent OS" ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Agent OS"
+                    aria-expanded={agentMenuOpen}
+                    aria-controls={agentMenuOpen ? "agent-os-menu" : undefined}
+                    accessibilityState={{
+                      expanded: agentMenuOpen,
+                      selected: isAgentOSTab(tab),
+                    }}
+                    onPress={() => setAgentMenuOpen((open) => !open)}
+                    style={{
+                      minHeight: desktop ? 34 : 42,
+                      justifyContent: "space-between",
+                      paddingHorizontal: desktop ? 12 : 15,
+                      paddingVertical: desktop ? 8 : 10,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      borderRadius: desktop ? 7 : 22,
+                      borderWidth: 1,
+                      borderColor: isAgentOSTab(tab)
+                        ? color.purple
+                        : color.border,
+                      backgroundColor: isAgentOSTab(tab)
+                        ? color.purple
+                        : color.panel,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontFamily: font.medium,
+                        fontSize: 13,
+                        color: isAgentOSTab(tab) ? color.onAccent : color.text,
+                      }}
+                    >
+                      Agent OS
+                    </Text>
+                    {agentMenuOpen ? (
+                      <ChevronUp
+                        size={14}
+                        color={isAgentOSTab(tab) ? color.onAccent : color.muted}
+                      />
+                    ) : (
+                      <ChevronDown
+                        size={14}
+                        color={isAgentOSTab(tab) ? color.onAccent : color.muted}
+                      />
+                    )}
+                  </Pressable>
+                ) : (
+                  <Pill
+                    title={value}
+                    active={tab === value}
+                    onPress={() => selectToolTab(value)}
+                  />
+                )}
+              </View>
+            ))}
+          </View>
+          {agentMenuOpen ? (
+            <View
+              testID="agent-os-menu"
+              nativeID="agent-os-menu"
+              style={{
+                padding: 6,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: color.border,
+                backgroundColor: color.panel,
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 4,
+              }}
+            >
+              {agentOSSections.map((section) => (
+                <Pressable
+                  key={section.tab}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Agent OS ${section.label}`}
+                  accessibilityState={{ selected: tab === section.tab }}
+                  onPress={() => selectToolTab(section.tab)}
+                  style={{
+                    flexBasis: "47%",
+                    flexGrow: 1,
+                    minHeight: 40,
+                    borderRadius: 8,
+                    justifyContent: "center",
+                    paddingHorizontal: 14,
+                    backgroundColor:
+                      tab === section.tab ? color.purple : "transparent",
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: font.medium,
+                      fontSize: 14,
+                      color: tab === section.tab ? color.onAccent : color.text,
+                    }}
+                  >
+                    {section.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          {!desktop ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy || loading || !session}
+              accessibilityState={{ disabled: busy || loading || !session }}
+              onPress={() => {
+                closeTools();
+                void load();
+              }}
+              style={[styles.row, { minHeight: 44, gap: 8 }]}
+            >
+              <RefreshCw color={color.lime} size={17} />
+              <Text style={styles.label}>Refresh workspace</Text>
+            </Pressable>
+          ) : null}
+        </Sheet>
+      ) : null}
     </View>
   );
 }

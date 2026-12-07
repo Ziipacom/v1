@@ -39,7 +39,8 @@ try {
   const effective = { ...production, ...profile, ios: { ...production?.ios, ...profile?.ios } };
   if (
     production?.extends != null ||
-    Object.keys(production?.ios || {}).length !== 0 ||
+    production?.ios?.image !== "macos-tahoe-26.6-xcode-27.2" ||
+    Object.keys(production.ios).length !== 1 ||
     Object.keys(profile?.ios || {}).length !== 0 ||
     profile?.extends !== "production" ||
     effective.distribution !== "store" ||

@@ -1,4 +1,5 @@
 import { inCreativeWorld, searchItems } from "./domain.ts";
+import type { ProfileCollections } from "./profile-collections";
 import type { Category, Item } from "./types";
 
 /** Gallery is a discovery surface, never a shortcut to someone's private tray. */
@@ -12,6 +13,28 @@ export function galleryItems(
       item.visibility !== "draft" &&
       item.visibility !== "hidden" &&
       (category === "all" || inCreativeWorld(item, category)),
+  );
+}
+
+export function creatorGalleryItems(
+  profile: Pick<ProfileCollections, "creator" | "access" | "items"> | undefined,
+  creatorId: number | undefined,
+  category: Category | "all",
+  query = "",
+) {
+  if (
+    !creatorId ||
+    profile?.creator.id !== creatorId ||
+    profile.access !== "allowed"
+  ) {
+    return [];
+  }
+  return galleryItems(
+    profile.items.filter(
+      (item) => !item.demo && item.creator_id === creatorId && item.visibility === "published",
+    ),
+    category,
+    query,
   );
 }
 

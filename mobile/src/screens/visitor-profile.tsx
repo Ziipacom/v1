@@ -295,7 +295,9 @@ export function VisitorProfileScreen({
                 onPress={() =>
                   navigation.navigate("Watch", {
                     itemId: item.id,
-                    category: item.category,
+                    ...(collection === "creations" && route.params?.creatorId
+                      ? { creatorId: route.params.creatorId }
+                      : { category: item.category }),
                   })
                 }
                 style={{

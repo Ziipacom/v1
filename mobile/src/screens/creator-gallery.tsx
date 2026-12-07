@@ -31,7 +31,8 @@ import { GallerySlider } from "../components/gallery-slider";
 import { AccountMenu } from "../components/account-menu";
 import { Action, Logo, Notice, Pill } from "../components/ui";
 import { useProfileCollections } from "../lib/use-profile-collections";
-import { galleryItems } from "../lib/gallery";
+import { creatorGalleryItems } from "../lib/gallery";
+import { useZiipa } from "../provider";
 import type { Category, RootStack } from "../lib/types";
 import { color, font, styles } from "../theme";
 
@@ -40,6 +41,8 @@ export function CreatorGalleryScreen({
   route,
   navigation,
 }: NativeStackScreenProps<RootStack, "CreatorGallery">) {
+  const { session } = useZiipa();
+  const creatorId = route.params?.creatorId ?? session?.user.id;
   const result = useProfileCollections(route.params?.creatorId);
   const insets = useSafeAreaInsets();
   const { desktop } = useDesktopLayout();
@@ -56,11 +59,7 @@ export function CreatorGalleryScreen({
     setResetVersion(0);
   }, [route.params?.creatorId]);
   const profile = result.value;
-  const items = galleryItems(
-    profile?.access === "allowed" ? profile.items : [],
-    category,
-    query,
-  );
+  const items = creatorGalleryItems(profile, creatorId, category, query);
   const label =
     worlds.find((world) => world.id === category)?.title || "All creations";
   function reset() {
@@ -132,6 +131,9 @@ export function CreatorGalleryScreen({
         }}
       >
         <View style={{ flex: 1, minHeight: 0 }}>
+          {!session && (
+            <Action title="Sign in to your Gallery" onPress={() => navigation.navigate("Login")} />
+          )}
           {result.loading && <Notice text="Loading creator Gallery…" />}
           {result.error && (
             <View style={{ padding: 20, gap: 12 }}>
@@ -152,13 +154,14 @@ export function CreatorGalleryScreen({
               }}
             >
               <GallerySlider
-                key={`${route.params?.creatorId}:${category}:${query}:${resetVersion}`}
+                key={`${creatorId}:${category}:${query}:${resetVersion}`}
                 items={items}
                 label={label}
                 onOpen={(item) =>
                   navigation.navigate("Watch", {
                     itemId: item.id,
-                    category: item.category,
+                    creatorId,
+                    category: category === "all" ? undefined : category,
                   })
                 }
               />

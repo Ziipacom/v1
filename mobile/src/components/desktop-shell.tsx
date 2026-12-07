@@ -316,7 +316,8 @@ export function DesktopShell({
     links.push({
       label: "Gallery",
       Icon: Images,
-      name: guest ? "Main" : "CreatorGallery",
+      name: guest ? "Login" : "CreatorGallery",
+      params: guest ? undefined : { creatorId: undefined },
       active: route.name === "CreatorGallery" && params.creatorId === undefined,
     });
   }

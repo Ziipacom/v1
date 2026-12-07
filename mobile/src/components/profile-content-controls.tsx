@@ -34,12 +34,6 @@ export function ProfileContentControls({
       onPress: onReset,
     },
     {
-      Icon: Images,
-      label: "Open creator Gallery",
-      selected: false,
-      onPress: onGallery,
-    },
-    {
       Icon: Grid3X3,
       label: "Show profile as a grid",
       selected: collection === "creations" && grid,
@@ -63,6 +57,12 @@ export function ProfileContentControls({
       selected: collection === "tagged",
       onPress: () =>
         onCollection(collection === "tagged" ? "creations" : "tagged"),
+    },
+    {
+      Icon: Images,
+      label: "Open creator Gallery",
+      selected: false,
+      onPress: onGallery,
     },
   ];
   return (

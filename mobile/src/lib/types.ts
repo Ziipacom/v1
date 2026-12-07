@@ -169,7 +169,7 @@ export type RootStack = {
   Login: { register?: boolean } | undefined;
   Main:
     { category?: Category; query?: string; collection?: "saved" } | undefined;
-  Watch: { itemId?: string; category?: Category } | undefined;
+  Watch: { itemId?: string; category?: Category; creatorId?: number } | undefined;
   Studio: { category?: Category; edit?: boolean } | undefined;
   CreatorStudio:
     | { tab?: "overview" | "library"; query?: string; category?: Category }

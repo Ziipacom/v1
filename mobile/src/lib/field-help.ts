@@ -1,7 +1,7 @@
 export const sectionHelp: Readonly<Record<string, string>> = {
   "Created in Ziipa":
     "Your own Ziipa creations, including private drafts and published work. Original files without a creation are grouped under Original uploads.",
-  "By Network Syncs":
+  "Network Syncs":
     "Posts already imported through your connected networks, grouped by provider. Open a card to view its original post. Opening this library does not start a new sync.",
   "Original uploads":
     "Stored source files that are not yet attached to a creation. Open one to create a private draft.",
