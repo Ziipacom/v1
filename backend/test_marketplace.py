@@ -57,6 +57,10 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(billing.config, 'test_store_public_key', '')
     monkeypatch.setattr(billing.config, 'test_store_product_id', '')
     monkeypatch.setattr(billing.config, 'test_store_user_ids', set())
+    monkeypatch.setattr(billing.config, 'storekit_sandbox_enabled', False)
+    monkeypatch.setattr(billing.config, 'storekit_sandbox_public_key', '')
+    monkeypatch.setattr(billing.config, 'storekit_sandbox_product_id', '')
+    monkeypatch.setattr(billing.config, 'storekit_sandbox_user_ids', set())
     import music_api
     monkeypatch.setattr(music_api, 'provider_status', lambda: {'available': False, 'model': None})
     with TestClient(api) as client:
@@ -465,6 +469,188 @@ def test_test_store_checks_actual_capacity_and_never_falls_back_to_live_checkout
     assert regular['checkout_environment'] == 'store' and regular['public_key'] == 'appl_fixture'
     assert regular['product_plans'] == {'ios_storage_10': 'storage_10'}
     assert billing.verified_snapshot(provider_value('ios_storage_10'))['grants'][0]['plan'] == 'storage_10'
+
+
+STOREKIT_SKU = 'ziipa_storage_2_sandbox_monthly'
+STOREKIT_TEST_ID = 'ziipa-storekit:' + 'a' * 32
+
+
+def configure_storekit_sandbox(monkeypatch, owner_id):
+    for field, value in {
+        'enabled': True,
+        'allow_sandbox': True,
+        'storage_upgrades_enabled': True,
+        'revenuecat_secret': 'sk_fixture',
+        'webhook_authorization': 'Bearer ' + 'x' * 40,
+        'product_plans': {},
+        'storekit_sandbox_enabled': True,
+        'storekit_sandbox_public_key': 'appl_sandbox_fixture',
+        'storekit_sandbox_product_id': STOREKIT_SKU,
+        'storekit_sandbox_user_ids': {owner_id},
+    }.items():
+        monkeypatch.setattr(billing.config, field, value)
+    monkeypatch.setattr(core.settings, 'environment', 'staging')
+    monkeypatch.setattr(media_quota.config, 'owner_max_bytes', 1024 ** 3)
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 6 * 1024 ** 3)
+
+
+def test_storekit_sandbox_verifies_ios_purchase_for_all_signed_in_clients(ctx, monkeypatch):
+    owner_id = ctx.users[0].id
+    configure_storekit_sandbox(monkeypatch, owner_id)
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['checkout_environment'] == 'storekit_sandbox'
+    assert catalog['available_platforms'] == catalog['restore_platforms'] == ['ios']
+    assert any(plan['id'] == 'storage_2' for plan in catalog['catalog']['plans'])
+    assert catalog['storage']['limit_bytes'] == 1024 ** 3
+
+    route = '/api/services/purchase-context'
+    opted_in = {'platform': 'ios', 'allow_storekit_sandbox': True}
+    for request in ({'platform': 'ios'}, {**opted_in, 'platform': 'android'},
+                    {**opted_in, 'platform': 'web'}, {**opted_in, 'allow_test_store': True}):
+        assert ctx.client.post(route, json=request).status_code == 503
+    assert ctx.client.post(route, json={**opted_in, 'allow_storekit_sandbox': 'true'}).status_code == 422
+    context = ctx.client.post(route, json=opted_in).json()
+    assert context['checkout_environment'] == 'storekit_sandbox'
+    assert context['product_plans'] == {STOREKIT_SKU: 'storage_2'}
+    assert context['public_key'] == 'appl_sandbox_fixture'
+    identity = context['app_user_id']
+    assert identity.startswith('ziipa-storekit:') and len(identity) == 47
+    restored = ctx.client.post(route, json={**opted_in, 'purpose': 'restore'}).json()
+    assert restored['app_user_id'] == identity and restored['product_plans'] == {}
+
+    payload = provider_value(STOREKIT_SKU, store='app_store', is_sandbox=True)
+    payload['subscriber']['original_app_user_id'] = identity
+    requested = []
+    real_client = httpx.Client
+
+    def subscriber(request):
+        requested.append(request)
+        assert request.url.host == 'api.revenuecat.com'
+        assert request.url.path == '/v1/subscribers/' + identity
+        assert request.headers['authorization'] == 'Bearer sk_fixture'
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(billing.httpx, 'Client',
+                        lambda **options: real_client(transport=httpx.MockTransport(subscriber), **options))
+    expected = [('storage_2', STOREKIT_SKU, 'app_store', True)]
+    for platform in ('ios', 'android', 'web'):
+        result = ctx.client.post('/api/services/refresh', json={'platform': platform}).json()
+        assert [(grant['plan'], grant['product'], grant['store'], grant['sandbox'])
+                for grant in result['grants']] == expected
+        assert result['storage']['limit_bytes'] == 2 * 1024 ** 3
+    assert len(requested) == 3
+    assert ctx.client.get('/api/services/catalog').json()['storage']['limit_bytes'] == 2 * 1024 ** 3
+    with ctx.factory() as session:
+        assert available_bytes(session, owner_id) == 2 * 1024 ** 3
+
+    ctx.actor['id'] = ctx.users[1].id
+    assert ctx.client.post(route, json=opted_in).status_code == 503
+    assert ctx.client.post('/api/services/refresh', json={}).status_code == 503
+    unlisted = ctx.client.get('/api/services/catalog').json()
+    assert unlisted['checkout_environment'] is None and unlisted['grants'] == []
+    assert 'storage_2' not in [plan['id'] for plan in unlisted['catalog']['plans']]
+    ctx.actor['id'] = owner_id
+
+    payload['subscriber']['subscriptions'][STOREKIT_SKU]['refunded_at'] = datetime.now(timezone.utc).isoformat()
+    headers = {'Authorization': billing.config.webhook_authorization}
+    wrong_namespace = {'event': {'type': 'CANCELLATION', 'app_user_id': 'ziipa_' + 'a' * 32}}
+    assert ctx.client.post('/api/services/webhooks/revenuecat', json=wrong_namespace, headers=headers).status_code == 200
+    assert len(requested) == 3
+    event = {'event': {'type': 'CANCELLATION', 'app_user_id': identity}}
+    assert ctx.client.post('/api/services/webhooks/revenuecat', json=event, headers=headers).status_code == 200
+    refunded = ctx.client.get('/api/services/catalog').json()
+    assert refunded['grants'] == [] and refunded['storage']['limit_bytes'] == 1024 ** 3
+    assert len(requested) == 4
+
+
+@pytest.mark.parametrize(('product', 'store', 'sandbox', 'original'), [
+    (STOREKIT_SKU, 'app_store', False, STOREKIT_TEST_ID),
+    (STOREKIT_SKU, 'app_store', 'true', STOREKIT_TEST_ID),
+    (STOREKIT_SKU, 'play_store', True, STOREKIT_TEST_ID),
+    (STOREKIT_SKU, 'app_store', True, None),
+    (STOREKIT_SKU, 'app_store', True, 'ziipa-storekit:' + 'b' * 32),
+    (STOREKIT_SKU, 'app_store', True, 'ziipa_' + 'a' * 32),
+    (STOREKIT_SKU, 'app_store', True, '$RCAnonymousID:aliased'),
+    ('different_monthly_sku', 'app_store', True, STOREKIT_TEST_ID),
+])
+def test_storekit_sandbox_rejects_wrong_product_store_receipt_or_account(
+    ctx, monkeypatch, product, store, sandbox, original,
+):
+    owner_id = ctx.users[0].id
+    configure_storekit_sandbox(monkeypatch, owner_id)
+    snapshot = provider_value(product, store=store, is_sandbox=sandbox)
+    snapshot['subscriber']['original_app_user_id'] = original
+    assert billing.verified_snapshot(snapshot, external_id=STOREKIT_TEST_ID, owner_id=owner_id) == {'grants': []}
+
+
+def test_storekit_sandbox_reserves_its_sku_and_keeps_modes_isolated(ctx, monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    regular_products = dict(billing.config.product_plans)
+    configure_storekit_sandbox(monkeypatch, ctx.users[0].id)
+    opted_in = {'platform': 'ios', 'allow_storekit_sandbox': True}
+    route = '/api/services/purchase-context'
+    assert ctx.client.post(route, json=opted_in).status_code == 200
+    for field, value in (
+        ('test_store_enabled', True), ('storekit_sandbox_user_ids', set()), ('webhook_authorization', ''),
+        ('revenuecat_secret', 'test_fixture'), ('allow_sandbox', False),
+        ('storekit_sandbox_product_id', 'different_monthly_sku'),
+        ('storekit_sandbox_public_key', 'test_fixture'),
+    ):
+        with monkeypatch.context() as invalid:
+            invalid.setattr(billing.config, field, value)
+            assert ctx.client.post(route, json=opted_in).status_code == 503
+            assert ctx.client.post(route, json={'platform': 'ios'}).status_code == 503
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 1024 ** 3)
+    assert ctx.client.post(route, json=opted_in).status_code == 503
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 50 * 1024 ** 3)
+
+    monkeypatch.setattr(billing.config, 'product_plans', {
+        **regular_products, STOREKIT_SKU: 'storage_10',
+    })
+    monkeypatch.setattr(billing.config, 'product_platforms', {
+        **billing.config.product_platforms, STOREKIT_SKU: 'ios',
+    })
+    assert ctx.client.post(route, json=opted_in).status_code == 503
+    assert ctx.client.post(route, json={'platform': 'ios'}).status_code == 503
+
+    monkeypatch.setattr(core.settings, 'environment', 'production')
+    assert ctx.client.post(route, json=opted_in).status_code == 503
+    assert ctx.client.post(route, json={'platform': 'ios'}).status_code == 409
+    ctx.actor['id'] = ctx.users[1].id
+    ordinary = ctx.client.post(route, json={'platform': 'ios'}).json()
+    assert ordinary['app_user_id'].startswith('ziipa_')
+    assert ordinary['checkout_environment'] == 'store'
+    assert ordinary['public_key'] == 'appl_fixture'
+    assert ordinary['product_plans'] == {'ios_storage_10': 'storage_10'}
+    assert billing.verified_snapshot(provider_value(STOREKIT_SKU, is_sandbox=True)) == {'grants': []}
+    assert billing.verified_snapshot(provider_value('ios_storage_10'))['grants'][0]['plan'] == 'storage_10'
+
+
+def test_storekit_sandbox_allows_shared_test_store_sku_with_separate_customer_namespace(ctx, monkeypatch):
+    owner_id = ctx.users[0].id
+    configure_test_store(monkeypatch, owner_id)
+    monkeypatch.setattr(billing.config, 'test_store_product_id', STOREKIT_SKU)
+    route = '/api/services/purchase-context'
+    test_store = ctx.client.post(route, json={'platform': 'ios', 'allow_test_store': True}).json()
+    assert test_store['product_plans'] == {STOREKIT_SKU: 'storage_2'}
+    ordinary_identity = test_store['app_user_id']
+    assert ordinary_identity.startswith('ziipa_')
+    test_receipt = provider_value(STOREKIT_SKU, store='test_store', is_sandbox=True)
+    test_receipt['subscriber']['original_app_user_id'] = ordinary_identity
+    assert billing.verified_snapshot(test_receipt, external_id=ordinary_identity,
+                                     owner_id=owner_id)['grants'][0]['plan'] == 'storage_2'
+
+    # A different environment's mapping cannot be rewritten or used for Apple verification.
+    configure_storekit_sandbox(monkeypatch, owner_id)
+    monkeypatch.setattr(billing.config, 'test_store_enabled', False)
+    assert ctx.client.get('/api/services/catalog').json()['available_platforms'] == []
+    assert ctx.client.post(route, json={
+        'platform': 'ios', 'allow_storekit_sandbox': True}).status_code == 409
+    spoofed = provider_value(STOREKIT_SKU, store='app_store', is_sandbox=True)
+    spoofed['subscriber']['original_app_user_id'] = ordinary_identity
+    assert billing.verified_snapshot(spoofed, external_id=ordinary_identity, owner_id=owner_id) == {'grants': []}
+    with ctx.factory() as session:
+        assert session.get(billing.BillingAccount, owner_id).external_id == ordinary_identity
 
 
 def test_provider_store_must_match_reviewed_platform_and_original_ziipa_account(ctx, monkeypatch):

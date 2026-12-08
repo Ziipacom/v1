@@ -83,7 +83,7 @@ function sameDeps(current: readonly unknown[], old?: readonly unknown[]) {
 function services(
   availablePlatforms: string[],
   outcome: PurchaseOutcome,
-  { sandbox = false, lab = false } = {},
+  { sandbox = false, lab = false, storeKit = false } = {},
 ) {
   const slots: unknown[] = [];
   const callbacks = new Map<
@@ -98,24 +98,34 @@ function services(
   let purchaseCalls = 0;
   let grants: Services["grants"] = [];
   let limit = gib;
-  const activePlan = sandbox ? "storage_2" : plan;
-  const activeProduct = sandbox ? "sandbox_storage_2" : product;
-  const environment = sandbox ? "test_store" : "store";
-  const activeContext: PurchaseContext = sandbox
-    ? {
-        ...context,
-        public_key: "test_sdk_key",
-        checkout_environment: environment,
-        product_plans: { [activeProduct]: activePlan },
-      }
-    : context;
-  const snapshot = (): Services => ({
-    catalog: sandbox
+  const activePlan = sandbox || storeKit ? "storage_2" : plan;
+  const activeProduct = storeKit
+    ? purchaseHelpers.storeKitSandboxProduct
+    : sandbox
+      ? "sandbox_storage_2"
+      : product;
+  const environment = storeKit
+    ? "storekit_sandbox"
+    : sandbox
+      ? "test_store"
+      : "store";
+  const activeContext: PurchaseContext =
+    sandbox || storeKit
       ? {
-          ...catalog,
-          plans: [{ ...catalog.plans[0], id: activePlan, storage_gib: 2 }],
+          ...context,
+          public_key: storeKit ? "appl_sdk_key" : "test_sdk_key",
+          checkout_environment: environment,
+          product_plans: { [activeProduct]: activePlan },
         }
-      : catalog,
+      : context;
+  const snapshot = (): Services => ({
+    catalog:
+      sandbox || storeKit
+        ? {
+            ...catalog,
+            plans: [{ ...catalog.plans[0], id: activePlan, storage_gib: 2 }],
+          }
+        : catalog,
     billing_enabled: true,
     available_platforms: availablePlatforms,
     checkout_environment: environment,
@@ -173,11 +183,18 @@ function services(
         queued.push(effect);
       },
     },
-    "react-native": { Platform: { OS: "web" }, Text: "Text", View: "View" },
+    "react-native": {
+      Platform: { OS: storeKit ? "ios" : "web" },
+      Text: "Text",
+      View: "View",
+    },
     "lucide-react-native": { Package: "Package", RefreshCw: "RefreshCw" },
     "./ui": { Action: "Action", IconButton: "IconButton", Notice: "Notice" },
-    "../lib/config": { limitedStoreBeta: false },
-    "../lib/service-purchase-config": { serviceTestStoreEnabled: lab },
+    "../lib/config": { limitedStoreBeta: storeKit },
+    "../lib/service-purchase-config": {
+      serviceTestStoreEnabled: lab,
+      serviceStoreKitSandboxEnabled: storeKit,
+    },
     "../lib/service-purchase-session": purchaseHelpers,
     "../lib/service-purchases": {
       async serviceOptions(value: PurchaseContext) {
@@ -359,4 +376,42 @@ test("Service offers fail closed when the build and catalog modes disagree", asy
     assert.equal(ui.providerLoads(), 0);
     assert.equal(ui.action(/subscribe|test checkout/i), undefined);
   }
+});
+
+test("the StoreKit beta activates only an exact Apple sandbox receipt and quota", async () => {
+  const ui = services(["ios"], "submitted", { storeKit: true });
+  ui.render();
+  await flush();
+  ui.press(/test checkout · no charge/i);
+  await flush();
+  assert.deepEqual(
+    ui.requests.filter(({ path }) => path === "/api/services/purchase-context"),
+    Array(2).fill({
+      path: "/api/services/purchase-context",
+      body: { platform: "ios", allow_storekit_sandbox: true },
+    }),
+  );
+  const appleSandboxGrant = {
+    ...grant,
+    plan: "storage_2",
+    product: purchaseHelpers.storeKitSandboxProduct,
+    store: "app_store",
+    sandbox: true,
+  };
+  for (const [invalid, cap] of [
+    [{ ...appleSandboxGrant, sandbox: false }, 2 * gib],
+    [{ ...appleSandboxGrant, store: "test_store" }, 2 * gib],
+    [{ ...appleSandboxGrant, product: "another_apple_product" }, 2 * gib],
+    [appleSandboxGrant, gib],
+  ] as const) {
+    ui.setVerifiedAccount([invalid], cap);
+    ui.press(/check purchase status/i);
+    await flush();
+    assert.equal(ui.activated(), false);
+  }
+  ui.setVerifiedAccount([appleSandboxGrant], 2 * gib);
+  ui.press(/check purchase status/i);
+  await flush();
+  assert.equal(ui.activated(), true);
+  assert.equal(ui.action(/manage subscription/i), undefined);
 });

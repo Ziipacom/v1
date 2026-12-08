@@ -359,7 +359,7 @@ test("deployed and preview Android beta names share one scope, wallet notice and
 });
 
 test("real native request and direct creator transport reject writes before any fetch, while normal sign-in and drafts continue", async () => {
-  for (const locked of [true, false]) {
+  for (const [locked, storeKitSandbox] of [[true, false], [true, true], [false, false]]) {
     const calls: string[] = [];
     const fetch = async (url: string) => {
       calls.push(url);
@@ -375,6 +375,7 @@ test("real native request and direct creator transport reject writes before any 
       if (name === "./config") return config;
       if (name === "./api-feedback") return apiFeedback;
       if (name === "./internal-beta-policy") return policy;
+      if (name === "./service-purchase-config") return { serviceStoreKitSandboxEnabled: storeKitSandbox };
       if (name === "./api") return { ApiError: class extends Error {} };
       if (name === "./request-deadline")
         return {
@@ -402,7 +403,21 @@ test("real native request and direct creator transport reject writes before any 
         ),
         /imports are unavailable/,
       );
+      for (const body of [
+        { platform: "ios" },
+        { platform: "android", allow_storekit_sandbox: true },
+        { platform: "ios", allow_storekit_sandbox: true, allow_test_store: true },
+      ]) {
+        await assert.rejects(native.request("/api/services/purchase-context", "owner", body), /Purchases/);
+      }
       assert.deepEqual(calls, []);
+      const storeKitBody = { platform: "ios", allow_storekit_sandbox: true };
+      if (storeKitSandbox) {
+        await native.request("/api/services/purchase-context", "owner", storeKitBody);
+        assert.deepEqual(calls, ["https://api.ziipa.test/api/services/purchase-context"]);
+      } else {
+        await assert.rejects(native.request("/api/services/purchase-context", "owner", storeKitBody), /Purchases/);
+      }
     } else await native.request("/api/mobile/auth/register", undefined, {});
     await native.request("/api/mobile/auth/login", undefined, {});
     await native.request("/api/creator/items", "owner", {
@@ -411,7 +426,7 @@ test("real native request and direct creator transport reject writes before any 
     await direct.creatorRequest("/api/creator/items/owned", "owner", "PUT", {
       title: "Draft",
     });
-    assert.equal(calls.length, locked ? 3 : 4);
+    assert.equal(calls.length, locked && !storeKitSandbox ? 3 : 4);
   }
 });
 

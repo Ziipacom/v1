@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import * as helpers from "../src/lib/service-purchase-session.ts";
+import * as betaPolicy from "../src/lib/internal-beta-policy.ts";
 import type { PurchaseContext } from "../src/lib/commerce.ts";
 
 type Adapter = typeof import("../src/lib/service-purchases.ts");
@@ -52,6 +53,7 @@ function native(
   limitedStoreBeta = false,
   platform: "ios" | "android" = "android",
   serviceTestStoreEnabled = false,
+  serviceStoreKitSandboxEnabled = false,
 ) {
   let user: string | null = null;
   const calls: string[] = [];
@@ -75,6 +77,12 @@ function native(
   };
   const products = [
     platform === "ios" ? { ...monthly, defaultOption: null } : monthly,
+    {
+      ...monthly,
+      identifier: helpers.storeKitSandboxProduct,
+      defaultOption: null,
+      priceString: "€2",
+    },
     {
       ...monthly,
       identifier: "storage:yearly",
@@ -139,7 +147,10 @@ function native(
         RECURRENCE_MODE: { INFINITE_RECURRING: 1 },
       },
       "./config": { limitedStoreBeta },
-      "./service-purchase-config": { serviceTestStoreEnabled },
+      "./service-purchase-config": {
+        serviceTestStoreEnabled,
+        serviceStoreKitSandboxEnabled,
+      },
     }),
     calls,
     configuredKeys,
@@ -306,12 +317,28 @@ test("native Test Store requires a debug bundle and the real native SDK", () => 
     development: boolean,
     native: boolean,
     limitedStoreBeta = false,
+    storeKit = false,
+    apiOrigin = "https://billing-qa.example",
   ) => {
-    const exported = {} as { serviceTestStoreEnabled: boolean };
+    const sandboxOrigin = "https://billing-qa.example";
+    const exported = {} as {
+      serviceTestStoreEnabled: boolean;
+      serviceStoreKitSandboxEnabled: boolean;
+    };
     const imports: Record<string, unknown> = {
       "expo-constants": {
         __esModule: true,
-        default: { expoConfig: { extra: { variant: "preview" } } },
+        default: {
+          expoConfig: {
+            extra: storeKit
+              ? {
+                  variant: "production",
+                  buildScope: betaPolicy.storeKitSandboxBetaScope,
+                  storeKitSandboxApiOrigin: sandboxOrigin,
+                }
+              : { variant: "preview" },
+          },
+        },
       },
       "react-native": {
         Platform: { OS: platform },
@@ -320,27 +347,108 @@ test("native Test Store requires a debug bundle and the real native SDK", () => 
       "./config": {
         limitedStoreBeta,
         portalMode: false,
-        apiOrigin: "https://billing-qa.example",
+        apiOrigin,
         canonicalApiOrigin: "https://api.ziipa.com",
       },
       "./service-purchase-session": helpers,
+      "./internal-beta-policy": betaPolicy,
     };
     new Function("exports", "require", "__DEV__", "process", outputText)(
       exported,
       (name: string) => imports[name],
       development,
-      { env: { EXPO_PUBLIC_BILLING_TEST_STORE: "true" } },
+      {
+        env: storeKit
+          ? {
+              EXPO_PUBLIC_BILLING_TEST_STORE: "false",
+              EXPO_PUBLIC_BUILD_SCOPE: betaPolicy.storeKitSandboxBetaScope,
+              EXPO_PUBLIC_STOREKIT_SANDBOX_API_ORIGIN: sandboxOrigin,
+            }
+          : { EXPO_PUBLIC_BILLING_TEST_STORE: "true" },
+      },
     );
-    return exported.serviceTestStoreEnabled;
+    return exported;
   };
 
   for (const platform of ["ios", "android"] as const) {
-    assert.equal(evaluate(platform, true, true), true);
-    assert.equal(evaluate(platform, false, true), false);
-    assert.equal(evaluate(platform, true, false), false);
-    assert.equal(evaluate(platform, true, true, true), false);
+    assert.equal(evaluate(platform, true, true).serviceTestStoreEnabled, true);
+    assert.equal(
+      evaluate(platform, false, true).serviceTestStoreEnabled,
+      false,
+    );
+    assert.equal(
+      evaluate(platform, true, false).serviceTestStoreEnabled,
+      false,
+    );
+    assert.equal(
+      evaluate(platform, true, true, true).serviceTestStoreEnabled,
+      false,
+    );
   }
-  assert.equal(evaluate("web", false, false), true);
+  assert.equal(evaluate("web", false, false).serviceTestStoreEnabled, true);
+  assert.equal(
+    evaluate("ios", false, true, true, true).serviceStoreKitSandboxEnabled,
+    true,
+  );
+  assert.equal(
+    evaluate("ios", true, true, true, true).serviceStoreKitSandboxEnabled,
+    false,
+  );
+  assert.equal(
+    evaluate("ios", false, false, true, true).serviceStoreKitSandboxEnabled,
+    false,
+  );
+  assert.equal(
+    evaluate("android", false, true, true, true).serviceStoreKitSandboxEnabled,
+    false,
+  );
+  assert.equal(
+    evaluate("ios", false, true, true, true, "https://api.ziipa.com")
+      .serviceStoreKitSandboxEnabled,
+    false,
+  );
+});
+
+test("the restricted iOS SDK adapter accepts only the Apple sandbox product", async () => {
+  const sandboxContext: PurchaseContext = {
+    app_user_id: "one",
+    public_key: "appl_sandbox",
+    checkout_environment: "storekit_sandbox",
+    product_plans: {
+      [helpers.storeKitSandboxProduct]: "storage_2",
+      "storage:monthly": "storage_2",
+    },
+  };
+  const ordinaryBeta = native(true, "ios");
+  await assert.rejects(
+    ordinaryBeta.adapter.serviceOptions(sandboxContext),
+    /unavailable/,
+  );
+  assert.deepEqual(ordinaryBeta.configuredKeys, []);
+
+  const { adapter, calls, configuredKeys } = native(true, "ios", false, true);
+  await assert.rejects(adapter.serviceOptions(testContext), /unavailable/);
+  await assert.rejects(
+    adapter.serviceOptions({ ...sandboxContext, public_key: "test_sandbox" }),
+    /unavailable/,
+  );
+  await assert.rejects(
+    adapter.serviceOptions({
+      ...sandboxContext,
+      checkout_environment: "store",
+    }),
+    /unavailable/,
+  );
+  assert.deepEqual(configuredKeys, []);
+  const [only, ...others] = await adapter.serviceOptions(sandboxContext);
+  assert.deepEqual(others, []);
+  assert.equal(only.product, helpers.storeKitSandboxProduct);
+  assert.equal(only.plan, "storage_2");
+  assert.equal(await only.purchase(), "submitted");
+  await adapter.restoreServices(sandboxContext);
+  assert.equal(await adapter.serviceManagementUrl(sandboxContext), null);
+  assert.deepEqual(configuredKeys, ["appl_sandbox"]);
+  assert.deepEqual(calls, ["purchase:one", "restore:one"]);
 });
 
 function web(serviceTestStoreEnabled = false) {

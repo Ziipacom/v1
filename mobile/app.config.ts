@@ -13,7 +13,15 @@ const internalTestflight =
 const externalTestflight =
   process.env.ZIIPA_BUILD_SCOPE === "ios-external-testflight" ||
   process.env.EXPO_PUBLIC_BUILD_SCOPE === "ios-external-testflight";
-const limitedTestflight = internalTestflight || externalTestflight;
+const storeKitSandboxScope = "ios-storekit-sandbox-testflight";
+const storeKitSandboxTestflight =
+  process.env.ZIIPA_BUILD_SCOPE === storeKitSandboxScope ||
+  process.env.EXPO_PUBLIC_BUILD_SCOPE === storeKitSandboxScope;
+if (storeKitSandboxTestflight)
+  require("./scripts/check-ios-storekit-sandbox-testflight.cjs")
+    .assertStoreKitSandboxEnvironment(process.env);
+const limitedTestflight =
+  internalTestflight || externalTestflight || storeKitSandboxTestflight;
 const playInternalScope = "android-play-internal";
 const playInternal =
   process.env.ZIIPA_BUILD_SCOPE === playInternalScope ||
@@ -31,7 +39,7 @@ const limitedScope = internalTestflight
   ? "ios-internal-testflight"
   : "ios-external-testflight";
 if (
-  limitedTestflight &&
+  (internalTestflight || externalTestflight) &&
   (process.env.ZIIPA_BUILD_SCOPE !== limitedScope ||
     process.env.EXPO_PUBLIC_BUILD_SCOPE !== limitedScope ||
     !production ||
@@ -264,6 +272,16 @@ const config: ExpoConfig = {
     ...(admobReleaseAds ? { admobReleaseAds: true } : {}),
     ...(playInternal
       ? { buildScope: playInternalScope, publicReleaseAllowed: false, deviceQA: "pending" }
+      : {}),
+    ...(storeKitSandboxTestflight
+      ? {
+          buildScope: storeKitSandboxScope,
+          storeKitSandboxApiOrigin: process.env.EXPO_PUBLIC_STOREKIT_SANDBOX_API_ORIGIN,
+          publicReleaseAllowed: false,
+          externalDistributionAllowed: false,
+          deviceQA: "pending",
+          exportCompliance: "pending-owner-final-binary-review",
+        }
       : {}),
     ...(internalTestflight
       ? {

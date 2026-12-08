@@ -1,6 +1,7 @@
 import type { CheckoutEnvironment, PurchaseContext } from "./commerce";
 
 export const testStoragePlan = "storage_2";
+export const storeKitSandboxProduct = "ziipa_storage_2_sandbox_monthly";
 
 export function serviceTestStoreAllowed({
   enabled,
@@ -37,7 +38,9 @@ export function serviceTestStoreAllowed({
 
 export function serviceCheckoutEnvironment(
   allowTestStore: boolean,
+  allowStoreKitSandbox = false,
 ): CheckoutEnvironment {
+  if (allowStoreKitSandbox) return "storekit_sandbox";
   return allowTestStore ? "test_store" : "store";
 }
 
@@ -45,18 +48,21 @@ export function requireServiceCheckout(
   context: PurchaseContext,
   allowTestStore: boolean,
   platform: string,
+  allowStoreKitSandbox = false,
 ) {
   const livePrefix = {
     ios: "appl_",
     android: "goog_",
     web: "rcb_",
   } as const;
-  const prefix = allowTestStore
-    ? "test_"
-    : livePrefix[platform as keyof typeof livePrefix];
+  const prefix =
+    allowTestStore && !allowStoreKitSandbox
+      ? "test_"
+      : livePrefix[platform as keyof typeof livePrefix];
   if (
     context.checkout_environment !==
-      serviceCheckoutEnvironment(allowTestStore) ||
+      serviceCheckoutEnvironment(allowTestStore, allowStoreKitSandbox) ||
+    (allowStoreKitSandbox && platform !== "ios") ||
     !prefix ||
     typeof context.public_key !== "string" ||
     !context.public_key.startsWith(prefix) ||
@@ -107,6 +113,10 @@ export function paidServicePlan(
 ) {
   if (!Object.hasOwn(plans, product)) return null;
   const plan = plans[product];
+  if (environment === "storekit_sandbox")
+    return product === storeKitSandboxProduct && plan === testStoragePlan
+      ? plan
+      : null;
   if (environment === "test_store")
     return plan === testStoragePlan ? plan : null;
   return plan && plan !== "free" && plan !== testStoragePlan ? plan : null;

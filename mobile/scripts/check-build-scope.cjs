@@ -4,6 +4,7 @@ const env = process.env;
 const scopes = {
   "ios-internal-testflight": { platform: "ios", check: "./check-ios-internal-testflight.cjs" },
   "ios-external-testflight": { platform: "ios", check: "./check-ios-external-testflight.cjs" },
+  "ios-storekit-sandbox-testflight": { platform: "ios", check: "./check-ios-storekit-sandbox-testflight.cjs" },
   "android-play-internal": { platform: "android", check: "./check-android-play-internal.cjs" },
 };
 const requested = [env.ZIIPA_BUILD_SCOPE, env.EXPO_PUBLIC_BUILD_SCOPE];
@@ -22,6 +23,14 @@ if (requested.some((value) => value !== undefined && value !== "")) {
   }
   const check = require(scopes[scope].check);
   if (scope === "android-play-internal") check.assertPlayInternalConfig(env);
+  if (scope === "ios-storekit-sandbox-testflight") {
+    try {
+      check.assertStoreKitSandboxProfile(env);
+    } catch (error) {
+      console.error("StoreKit sandbox build blocked. " + error.message);
+      process.exit(1);
+    }
+  }
 } else {
   if (Object.hasOwn(scopes, env.EAS_BUILD_PROFILE || "")) {
     console.error(

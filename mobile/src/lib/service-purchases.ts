@@ -6,7 +6,10 @@ import Purchases, {
   type PurchasesStoreProduct,
 } from "react-native-purchases";
 import { limitedStoreBeta } from "./config";
-import { serviceTestStoreEnabled } from "./service-purchase-config";
+import {
+  serviceStoreKitSandboxEnabled,
+  serviceTestStoreEnabled,
+} from "./service-purchase-config";
 import type {
   PurchaseContext,
   PurchaseOption,
@@ -22,8 +25,14 @@ const session = createServicePurchaseSession();
 let configuredKey: string | undefined;
 
 function requirePurchaseAccess(context: PurchaseContext) {
-  if (limitedStoreBeta) throw new Error("Purchases are unavailable right now.");
-  requireServiceCheckout(context, serviceTestStoreEnabled, Platform.OS);
+  if (limitedStoreBeta && !serviceStoreKitSandboxEnabled)
+    throw new Error("Purchases are unavailable right now.");
+  requireServiceCheckout(
+    context,
+    serviceTestStoreEnabled,
+    Platform.OS,
+    serviceStoreKitSandboxEnabled,
+  );
 }
 
 async function requireIdentity(context: PurchaseContext, check: () => void) {
@@ -151,7 +160,7 @@ export async function restoreServices(context: PurchaseContext) {
 
 export async function serviceManagementUrl(context: PurchaseContext) {
   requirePurchaseAccess(context);
-  if (context.checkout_environment === "test_store") return null;
+  if (context.checkout_environment !== "store") return null;
   if (Platform.OS === "ios")
     return "https://apps.apple.com/account/subscriptions";
   if (Platform.OS === "android")

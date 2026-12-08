@@ -9,6 +9,7 @@ import hmac
 import json
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -26,6 +27,10 @@ PLANS = {plan['id']: plan for plan in CATALOG['plans']}
 STORAGE_PLANS = frozenset({'storage_10', 'storage_50'})
 TEST_STORAGE_PLAN = 'storage_2'
 TEST_STORE = 'test_store'
+STOREKIT_SANDBOX = 'storekit_sandbox'
+STOREKIT_SANDBOX_PRODUCT = 'ziipa_storage_2_sandbox_monthly'
+CUSTOMER_ID_PREFIX = 'ziipa_'
+STOREKIT_CUSTOMER_ID_PREFIX = 'ziipa-storekit:'
 TEST_ENVIRONMENTS = frozenset({'development', 'test', 'staging'})
 Platform = Literal['ios', 'android', 'web']
 PLATFORMS = ('ios', 'android', 'web')
@@ -55,6 +60,10 @@ class BillingSettings(BaseSettings):
     test_store_public_key: str = ''
     test_store_product_id: str = ''
     test_store_user_ids: set[int] = Field(default_factory=set)
+    storekit_sandbox_enabled: bool = False
+    storekit_sandbox_public_key: str = ''
+    storekit_sandbox_product_id: str = ''
+    storekit_sandbox_user_ids: set[int] = Field(default_factory=set)
     model_config = SettingsConfigDict(env_prefix='BILLING_', env_file='.env', extra='ignore')
 
 
@@ -65,12 +74,13 @@ class PurchaseRequest(BaseModel):
     platform: Platform
     purpose: Literal['purchase', 'restore'] = 'purchase'
     allow_test_store: bool = Field(default=False, strict=True)
+    allow_storekit_sandbox: bool = Field(default=False, strict=True)
 
 
 class BillingAccount(Base):
     __tablename__ = 'billing_accounts'
     owner_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
-    external_id: Mapped[str] = mapped_column(String(48), unique=True, default=lambda: 'ziipa_' + uuid.uuid4().hex)
+    external_id: Mapped[str] = mapped_column(String(48), unique=True, default=lambda: CUSTOMER_ID_PREFIX + uuid.uuid4().hex)
     snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -112,35 +122,61 @@ def test_mode():
     return config.test_store_enabled and app_settings.environment.strip().lower() in TEST_ENVIRONMENTS
 
 
-def test_store_ready():
-    key = config.test_store_public_key
+def storekit_sandbox_mode():
+    return config.storekit_sandbox_enabled and app_settings.environment.strip().lower() == 'staging'
+
+
+def billing_identity_matches_mode(external_id):
+    return external_id.startswith(STOREKIT_CUSTOMER_ID_PREFIX) == storekit_sandbox_mode()
+
+
+def sandbox_configured(key, prefix, product, tester_ids):
     secret = config.revenuecat_secret
-    product = config.test_store_product_id
-    return (test_mode() and config.enabled and config.allow_sandbox and config.storage_upgrades_enabled
-            and key.startswith('test_') and len(key) > len('test_')
+    return (config.enabled and config.allow_sandbox and config.storage_upgrades_enabled
+            and key.startswith(prefix) and len(key) > len(prefix) and key == key.strip()
             and secret.startswith('sk_') and len(secret) > len('sk_')
-            and webhook_configured() and bool(config.test_store_user_ids)
+            and webhook_configured() and bool(tester_ids)
             and bool(product) and product == product.strip() and product not in config.product_plans
             and plan_fits_capacity(TEST_STORAGE_PLAN))
+
+
+def test_store_ready():
+    product = config.test_store_product_id
+    return (test_mode() and not storekit_sandbox_mode()
+            and sandbox_configured(config.test_store_public_key, 'test_', product, config.test_store_user_ids))
+
+
+def storekit_sandbox_ready():
+    product = config.storekit_sandbox_product_id
+    return (storekit_sandbox_mode() and not test_mode() and product == STOREKIT_SANDBOX_PRODUCT
+            and sandbox_configured(config.storekit_sandbox_public_key, 'appl_', product,
+                                   config.storekit_sandbox_user_ids))
 
 
 def test_store_eligible(owner_id):
     return owner_id in config.test_store_user_ids and test_store_ready()
 
 
+def storekit_sandbox_eligible(owner_id):
+    return owner_id in config.storekit_sandbox_user_ids and storekit_sandbox_ready()
+
+
 def can_verify(owner_id):
+    if storekit_sandbox_mode():
+        return storekit_sandbox_eligible(owner_id)
     return store_enabled() or test_store_eligible(owner_id)
 
 
 def checkout_products(platform: Platform):
-    if (test_mode() or not (store_enabled() and store_public_key(platform)
-                           and config.storage_upgrades_enabled and webhook_configured())):
+    if (test_mode() or storekit_sandbox_mode()
+            or not (store_enabled() and store_public_key(platform)
+                    and config.storage_upgrades_enabled and webhook_configured())):
         return {}
     return {
         product: plan
         for product, plan in config.product_plans.items()
-        if (product and product != config.test_store_product_id and plan in STORAGE_PLANS
-            and config.product_platforms.get(product) == platform
+        if (product and product not in (config.test_store_product_id, STOREKIT_SANDBOX_PRODUCT)
+            and plan in STORAGE_PLANS and config.product_platforms.get(product) == platform
             and plan_fits_capacity(plan))
     }
 
@@ -152,7 +188,12 @@ def account(session, owner_id):
     if not row:
         if not session.get(User, owner_id, populate_existing=True):
             raise HTTPException(404, 'Your account is no longer available.')
-        row = BillingAccount(owner_id=owner_id); session.add(row); session.flush()
+        row = BillingAccount(owner_id=owner_id)
+        if storekit_sandbox_mode():
+            row.external_id = STOREKIT_CUSTOMER_ID_PREFIX + uuid.uuid4().hex
+        session.add(row); session.flush()
+    if not billing_identity_matches_mode(row.external_id):
+        raise HTTPException(409, 'This account is linked to a different checkout environment.')
     return row
 
 
@@ -166,11 +207,16 @@ def store_matches(product, store):
 def grant_plan(product, store, sandbox, owner_id):
     if type(sandbox) is not bool:
         return None
+    if storekit_sandbox_mode():
+        if (sandbox and store == 'app_store' and product == STOREKIT_SANDBOX_PRODUCT
+                and storekit_sandbox_eligible(owner_id)):
+            return TEST_STORAGE_PLAN
+        return None
     if store == TEST_STORE:
         if (sandbox and product == config.test_store_product_id and test_store_eligible(owner_id)):
             return TEST_STORAGE_PLAN
         return None
-    if product == config.test_store_product_id or not store_matches(product, store):
+    if product in (config.test_store_product_id, STOREKIT_SANDBOX_PRODUCT) or not store_matches(product, store):
         return None
     plan = config.product_plans.get(product)
     if plan in PLANS and plan not in ('free', TEST_STORAGE_PLAN) and (config.allow_sandbox or not sandbox):
@@ -201,13 +247,16 @@ def identified_subscription(entitlement, subscriptions):
 
 
 def verified_snapshot(value, now=None, *, external_id=None, owner_id=None):
-    """Verify active mapped subscriptions and scope Test Store grants to allowed testers."""
+    """Verify active mapped subscriptions and scope sandbox storage to allowed testers."""
     current = now or clock()
     if not isinstance(value, dict) or not isinstance(value.get('subscriber'), dict):
         raise ValueError('Invalid provider snapshot')
     subscriber = value['subscriber']
     original = subscriber.get('original_app_user_id')
-    if external_id and isinstance(original, str) and original.startswith('ziipa_') and original != external_id:
+    if external_id and not billing_identity_matches_mode(external_id):
+        return {'grants': []}
+    if (external_id and isinstance(original, str)
+            and original.startswith((CUSTOMER_ID_PREFIX, STOREKIT_CUSTOMER_ID_PREFIX)) and original != external_id):
         # Do not grant to a different Ziipa account if a provider profile was aliased.
         return {'grants': []}
     entitlements = subscriber.get('entitlements', {})
@@ -223,7 +272,7 @@ def verified_snapshot(value, now=None, *, external_id=None, owner_id=None):
         store = subscription.get('store')
         sandbox = subscription.get('is_sandbox')
         plan = grant_plan(product, store, sandbox, owner_id)
-        if not plan or (store == TEST_STORE and (not external_id or original != external_id)):
+        if not plan or (plan == TEST_STORAGE_PLAN and (not external_id or original != external_id)):
             continue
         expires = utc(entitlement.get('expires_date'))
         source_expires = utc(subscription.get('expires_date'))
@@ -237,10 +286,12 @@ def verified_snapshot(value, now=None, *, external_id=None, owner_id=None):
 
 
 def fetch_snapshot(external_id, *, owner_id):
+    if not billing_identity_matches_mode(external_id):
+        return {'grants': []}
     # Fixed origin, random own-account ID, no user URL or redirects.
     try:
         with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
-            with client.stream('GET', 'https://api.revenuecat.com/v1/subscribers/' + external_id,
+            with client.stream('GET', 'https://api.revenuecat.com/v1/subscribers/' + quote(external_id, safe=''),
                                headers={'Authorization': 'Bearer ' + config.revenuecat_secret}) as response:
                 response.raise_for_status()
                 pieces, size = [], 0
@@ -265,7 +316,8 @@ def eligible_grants(row):
 
 
 def active_grants(row):
-    if not row or not row.verified_at or not can_verify(row.owner_id): return []
+    if not row or not row.verified_at or not can_verify(row.owner_id) or not billing_identity_matches_mode(row.external_id):
+        return []
     current = clock()
     # A short freshness window also bounds refund/transfer propagation if webhooks fail.
     if verification_time(row) < current - SNAPSHOT_MAX_AGE: return []
@@ -285,7 +337,7 @@ def prepare_storage_refresh(session, owner_id):
     if not (can_verify(owner_id) and config.storage_upgrades_enabled):
         return None
     row = session.get(BillingAccount, owner_id)
-    if not row or not row.verified_at:
+    if not row or not row.verified_at or not billing_identity_matches_mode(row.external_id):
         return None
     current = clock()
     stamp = verification_time(row)
@@ -306,7 +358,7 @@ def apply_storage_refresh(session, owner_id, prepared):
     if prepared is None:
         return
     row = session.get(BillingAccount, owner_id, populate_existing=True)
-    if (row and row.external_id == prepared.external_id
+    if (row and row.external_id == prepared.external_id and billing_identity_matches_mode(row.external_id)
             and verification_time(row) == prepared.previous_verification):
         row.snapshot = prepared.snapshot
         row.verified_at = clock()
@@ -322,25 +374,34 @@ def status(session, user):
     from media_quota import usage, config as quota
     row = session.get(BillingAccount, user.id)
     grants = active_grants(row)
-    sandbox = test_store_eligible(user.id)
-    checkout = list(PLATFORMS) if sandbox else [platform for platform in PLATFORMS if checkout_products(platform)]
-    restore = list(PLATFORMS) if sandbox else [platform for platform in PLATFORMS
-               if not test_mode() and store_enabled() and store_public_key(platform)]
+    linked = row is None or billing_identity_matches_mode(row.external_id)
+    storekit = linked and storekit_sandbox_eligible(user.id)
+    test_store = linked and test_store_eligible(user.id)
+    if not linked:
+        checkout, restore, checkout_environment = [], [], None
+    elif storekit or test_store:
+        checkout = restore = ['ios'] if storekit else list(PLATFORMS)
+        checkout_environment = STOREKIT_SANDBOX if storekit else TEST_STORE
+    else:
+        checkout = [platform for platform in PLATFORMS if checkout_products(platform)]
+        restore = [platform for platform in PLATFORMS if not (test_mode() or storekit_sandbox_mode())
+                   and store_enabled() and store_public_key(platform)]
+        checkout_environment = 'store' if checkout else None
     catalog_data = {**CATALOG, 'plans': [plan for plan in CATALOG['plans']
-                    if sandbox or plan['id'] != TEST_STORAGE_PLAN]}
-    return {'catalog': catalog_data, 'billing_enabled': can_verify(user.id), 'grants': grants,
+                    if storekit or test_store or plan['id'] != TEST_STORAGE_PLAN]}
+    return {'catalog': catalog_data, 'billing_enabled': linked and can_verify(user.id), 'grants': grants,
             'storage': {'used_bytes': usage(session, user.id), 'limit_bytes': storage_limit(session, user.id, quota.owner_max_bytes)},
             'purchase_requirements': 'Your platform provides the checkout price.' if checkout else 'Services purchases are currently unavailable.',
             'provider': 'revenuecat', 'available_platforms': checkout,
             'restore_platforms': restore,
-            'checkout_environment': TEST_STORE if sandbox else 'store' if checkout else None}
+            'checkout_environment': checkout_environment}
 
 
 @router.get('/catalog')
 def catalog(response: Response, user: User = Depends(current_user), session: Session = Depends(db)):
     response.headers['Cache-Control'] = 'private, no-store'
     row = session.get(BillingAccount, user.id)
-    if can_verify(user.id) and row:
+    if can_verify(user.id) and row and billing_identity_matches_mode(row.external_id):
         stamp = verification_time(row)
         if not stamp or stamp < clock() - timedelta(minutes=5):
             row = account(session, user.id)
@@ -352,9 +413,15 @@ def catalog(response: Response, user: User = Depends(current_user), session: Ses
 def purchase_context(data: PurchaseRequest, response: Response, user: User = Depends(current_user), session: Session = Depends(db)):
     response.headers['Cache-Control'] = 'private, no-store'
     purchase = data.purpose == 'purchase'
-    if data.allow_test_store != test_mode():
+    if (data.allow_test_store and data.allow_storekit_sandbox
+            or data.allow_test_store != test_mode()
+            or data.allow_storekit_sandbox != storekit_sandbox_mode()):
         raise HTTPException(503, 'Purchases are unavailable on this platform.')
-    if test_mode():
+    if storekit_sandbox_mode():
+        checkout_environment = STOREKIT_SANDBOX
+        key = config.storekit_sandbox_public_key if data.platform == 'ios' and storekit_sandbox_eligible(user.id) else ''
+        products = {STOREKIT_SANDBOX_PRODUCT: TEST_STORAGE_PLAN} if key and purchase else {}
+    elif test_mode():
         checkout_environment = TEST_STORE
         key = config.test_store_public_key if test_store_eligible(user.id) else ''
         products = {config.test_store_product_id: TEST_STORAGE_PLAN} if key and purchase else {}
@@ -382,7 +449,8 @@ def refresh(user: User = Depends(current_user), session: Session = Depends(db)):
 @webhooks.post('/revenuecat')
 async def webhook(request: Request, session: Session = Depends(db)):
     secret = config.webhook_authorization
-    if not (store_enabled() or test_store_ready()) or not webhook_configured():
+    verify = storekit_sandbox_ready() if storekit_sandbox_mode() else store_enabled() or test_store_ready()
+    if not verify or not webhook_configured():
         raise HTTPException(503, 'Billing is not activated.')
     if not hmac.compare_digest(request.headers.get('authorization', '').encode('utf8'), secret.encode('utf8')):
         raise HTTPException(401, 'Not authorized.')
@@ -402,8 +470,9 @@ async def webhook(request: Request, session: Session = Depends(db)):
                 if not isinstance(transferred, list):
                     raise ValueError()
                 candidates.extend(transferred)
+        prefix = STOREKIT_CUSTOMER_ID_PREFIX if storekit_sandbox_mode() else CUSTOMER_ID_PREFIX
         ids = {value for value in candidates
-               if isinstance(value, str) and value.startswith('ziipa_') and len(value) <= 48}
+               if isinstance(value, str) and value.startswith(prefix) and len(value) <= 48}
         if len(ids) > 20: raise ValueError()
     except (ValueError, TypeError, KeyError, AttributeError):
         raise HTTPException(400, 'Invalid event.') from None

@@ -3,7 +3,10 @@ import { Linking, Platform, Text, View } from "react-native";
 import { Package, RefreshCw } from "lucide-react-native";
 import { Action, IconButton, Notice } from "./ui";
 import { limitedStoreBeta } from "../lib/config";
-import { serviceTestStoreEnabled } from "../lib/service-purchase-config";
+import {
+  serviceStoreKitSandboxEnabled,
+  serviceTestStoreEnabled,
+} from "../lib/service-purchase-config";
 import type {
   PurchaseContext,
   PurchaseOption,
@@ -16,6 +19,7 @@ import {
 } from "../lib/service-purchases";
 import {
   serviceCheckoutEnvironment,
+  storeKitSandboxProduct,
   testStoragePlan,
 } from "../lib/service-purchase-session";
 import { useZiipa } from "../provider";
@@ -26,12 +30,37 @@ const platform =
     ? Platform.OS
     : null;
 const storagePlans = new Set([testStoragePlan, "storage_10", "storage_50"]);
-const checkoutEnvironment = serviceCheckoutEnvironment(serviceTestStoreEnabled);
+const purchasesLocked = limitedStoreBeta && !serviceStoreKitSandboxEnabled;
+const checkoutEnvironment = serviceCheckoutEnvironment(
+  serviceTestStoreEnabled,
+  serviceStoreKitSandboxEnabled,
+);
 const checkoutRequest = {
   platform,
   ...(serviceTestStoreEnabled ? { allow_test_store: true } : {}),
+  ...(serviceStoreKitSandboxEnabled ? { allow_storekit_sandbox: true } : {}),
 };
 const gib = 1024 ** 3;
+
+function verifiedGrants(account: Services) {
+  if (
+    !serviceStoreKitSandboxEnabled &&
+    account.checkout_environment !== "storekit_sandbox"
+  )
+    return account.grants;
+  if (
+    account.checkout_environment !== "storekit_sandbox" ||
+    account.storage.limit_bytes < 2 * gib
+  )
+    return [];
+  return account.grants.filter(
+    (grant) =>
+      grant.plan === testStoragePlan &&
+      grant.product === storeKitSandboxProduct &&
+      grant.store === "app_store" &&
+      grant.sandbox === true,
+  );
+}
 
 function billingSource(store: string) {
   if (store === "app_store") return "Apple";
@@ -94,7 +123,7 @@ export function StoreServices({ visible }: { visible: boolean }) {
           setAccount(result);
           if (
             !platform ||
-            limitedStoreBeta ||
+            purchasesLocked ||
             result.checkout_environment !== checkoutEnvironment ||
             !result.available_platforms.includes(platform)
           )
@@ -137,11 +166,11 @@ export function StoreServices({ visible }: { visible: boolean }) {
     const result = await api<Services>("/api/services/refresh", {});
     if (!current()) return;
     setAccount(result);
-    const verified = result.grants.some(
+    const verified = verifiedGrants(result).some(
       ({ plan, product, sandbox }) =>
         plan === option.plan &&
         product === option.product &&
-        (checkoutEnvironment !== "test_store" || sandbox === true),
+        (checkoutEnvironment === "store" || sandbox === true),
     );
     const plan = result.catalog.plans.find((value) => value.id === option.plan);
     if (
@@ -157,9 +186,9 @@ export function StoreServices({ visible }: { visible: boolean }) {
   function purchase(option: PurchaseOption) {
     if (
       !platform ||
-      limitedStoreBeta ||
+      purchasesLocked ||
       pending ||
-      account?.grants.length ||
+      (account && verifiedGrants(account).length > 0) ||
       !offering
     )
       return;
@@ -198,7 +227,7 @@ export function StoreServices({ visible }: { visible: boolean }) {
           const context = await api<PurchaseContext>(
             "/api/services/purchase-context",
             {
-              platform,
+              ...checkoutRequest,
               purpose: "restore",
             },
           );
@@ -210,7 +239,7 @@ export function StoreServices({ visible }: { visible: boolean }) {
         if (!current()) return;
         setAccount(result);
         setMessage(
-          result.grants.length
+          verifiedGrants(result).length
             ? "Your purchases are up to date."
             : "No active purchases found.",
         );
@@ -252,20 +281,21 @@ export function StoreServices({ visible }: { visible: boolean }) {
 
   if (!visible) return null;
   const restoreAllowed =
-    !limitedStoreBeta &&
+    !purchasesLocked &&
     !!platform &&
-    (serviceTestStoreEnabled
-      ? account?.checkout_environment === "test_store"
-      : account?.checkout_environment !== "test_store") &&
+    (checkoutEnvironment === "store"
+      ? account?.checkout_environment == null ||
+        account.checkout_environment === "store"
+      : account?.checkout_environment === checkoutEnvironment) &&
     (account?.restore_platforms ?? account?.available_platforms)?.includes(
       platform,
     );
-  const grant = account?.grants[0];
+  const grant = account && verifiedGrants(account)[0];
   const canManage =
     restoreAllowed &&
     grant &&
     grant.plan !== testStoragePlan &&
-    !serviceTestStoreEnabled &&
+    checkoutEnvironment === "store" &&
     ((platform === "ios" && grant.store === "app_store") ||
       (platform === "android" && grant.store === "play_store") ||
       (platform === "web" &&
@@ -337,7 +367,7 @@ export function StoreServices({ visible }: { visible: boolean }) {
               <Text style={styles.label}>{plan.storage_gib} GiB storage</Text>
               <Action
                 title={
-                  serviceTestStoreEnabled
+                  checkoutEnvironment !== "store"
                     ? "Test checkout · No charge"
                     : `Subscribe · ${option.price}/month`
                 }

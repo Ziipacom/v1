@@ -1,5 +1,6 @@
 export const internalBetaScope = "ios-internal-testflight";
 export const externalBetaScope = "ios-external-testflight";
+export const storeKitSandboxBetaScope = "ios-storekit-sandbox-testflight";
 export const androidPlayInternalScope = "android-play-internal";
 // Keep the reviewed preview name compatible with the deployed store profile.
 export const playInternalBetaScope = androidPlayInternalScope;
@@ -20,7 +21,12 @@ export function isIosExternalBeta(platform: string, scope: string | undefined) {
 }
 
 export function isIosLimitedBeta(platform: string, scope: string | undefined) {
-  return isIosInternalBeta(platform, scope) || isIosExternalBeta(platform, scope);
+  return isIosInternalBeta(platform, scope) || isIosExternalBeta(platform, scope) ||
+    isIosStoreKitSandboxBeta(platform, scope);
+}
+
+export function isIosStoreKitSandboxBeta(platform: string, scope: string | undefined) {
+  return platform === "ios" && scope === storeKitSandboxBetaScope;
 }
 
 export function isAndroidPlayInternalBeta(platform: string, scope: string | undefined) {
@@ -58,6 +64,7 @@ export function assertInternalBetaRequest(
   locked: boolean,
   path: string,
   method = "GET",
+  allowStoreKitSandbox = false,
 ) {
   if (!locked) return;
   const route = path.split(/[?#]/, 1)[0];
@@ -66,7 +73,12 @@ export function assertInternalBetaRequest(
   if (/%|\\|\/\/|[\x00-\x20]/.test(route) || /\/\.{1,2}(?:\/|$)/.test(route))
     throw new Error("This request could not be completed.");
   const canonical = route.replace(/\/$/, "").toLowerCase();
-  if (method.toUpperCase() !== "GET" && canonical === "/api/services/purchase-context")
+  const verb = method.toUpperCase();
+  if (
+    verb !== "GET" &&
+    canonical === "/api/services/purchase-context" &&
+    !(allowStoreKitSandbox && verb === "POST" && path === canonical)
+  )
     assertInternalBetaAction(true, "purchase");
   if (/^\/api\/(?:mobile\/)?auth\/register$/.test(canonical))
     assertInternalBetaAction(true, "registration");

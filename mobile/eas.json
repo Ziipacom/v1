@@ -112,6 +112,42 @@
         "EXPO_PUBLIC_SUPPORT_EMAIL": "ziipaziipa@gmail.com"
       }
     },
+    "ios-storekit-sandbox-testflight": {
+      "distribution": "store",
+      "credentialsSource": "remote",
+      "environment": "preview",
+      "autoIncrement": true,
+      "ios": {
+        "image": "macos-tahoe-26.6-xcode-27.2",
+        "buildConfiguration": "Release"
+      },
+      "env": {
+        "EXPO_NO_DOTENV": "1",
+        "EXPO_OWNER": "ziipa",
+        "EXPO_EAS_PROJECT_ID": "a130b762-6812-4963-9ebd-5d103a24084e",
+        "APP_VARIANT": "production",
+        "ZIIPA_BUILD_SCOPE": "ios-storekit-sandbox-testflight",
+        "EXPO_PUBLIC_BUILD_SCOPE": "ios-storekit-sandbox-testflight",
+        "ZIIPA_APP_ID": "com.ziipa.app",
+        "ZIIPA_APPLE_TEAM_ID": "L6WH6BD2N5",
+        "ZIIPA_ASC_APP_ID": "6827668999",
+        "EXPO_PUBLIC_PORTAL_MODE": "false",
+        "EXPO_PUBLIC_PRIVACY_URL": "https://ziipa.com/privacy-beta",
+        "EXPO_PUBLIC_TERMS_URL": "https://ziipa.com/terms",
+        "EXPO_PUBLIC_COMMUNITY_URL": "https://ziipa.com/community",
+        "EXPO_PUBLIC_DELETE_ACCOUNT_URL": "https://ziipa.com/account-deletion",
+        "EXPO_PUBLIC_SUPPORT_EMAIL": "ziipaziipa@gmail.com",
+        "EXPO_PUBLIC_WALLET_ORIGIN": "https://ziipa.com",
+        "EXPO_PUBLIC_WALLETCONNECT_PROJECT_ID": "9c65a916dd054ea5033d0cc926ddab8e",
+        "EXPO_PUBLIC_ENABLE_DEMO": "false",
+        "EXPO_PUBLIC_ENABLE_CONCEPTS": "false",
+        "EXPO_PUBLIC_BILLING_TEST_STORE": "false",
+        "ZIIPA_TESTFLIGHT_DISTRIBUTION": "internal-only",
+        "ZIIPA_TESTFLIGHT_DEVICE_QA": "pending",
+        "ZIIPA_TESTFLIGHT_EXPORT_COMPLIANCE": "pending-owner-final-binary-review",
+        "ZIIPA_TESTFLIGHT_PUBLIC_RELEASE": "forbidden"
+      }
+    },
     "store-with-ads": {
       "extends": "production",
       "env": {
@@ -149,6 +185,12 @@
     }
   },
   "submit": {
+    "ios-storekit-sandbox-testflight": {
+      "ios": {
+        "ascAppId": "6827668999",
+        "appleTeamId": "L6WH6BD2N5"
+      }
+    },
     "ios-external-testflight": {
       "ios": {
         "ascAppId": "6827668999",

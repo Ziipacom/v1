@@ -6,7 +6,12 @@ const admobTestAds =
 const limitedStoreBeta = [
   process.env.ZIIPA_BUILD_SCOPE,
   process.env.EXPO_PUBLIC_BUILD_SCOPE,
-].some((scope) => scope === "ios-internal-testflight" || scope === "ios-external-testflight" || scope === "android-play-internal");
+].some((scope) =>
+  scope === "ios-internal-testflight" ||
+  scope === "ios-external-testflight" ||
+  scope === "ios-storekit-sandbox-testflight" ||
+  scope === "android-play-internal"
+);
 const admobReleaseAds =
   process.env.ZIIPA_ADMOB_RELEASE_ADS === "true" &&
   process.env.APP_VARIANT === "production" &&

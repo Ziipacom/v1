@@ -2,6 +2,7 @@ import * as SecureStore from "expo-secure-store";
 import * as FileSystem from "expo-file-system/legacy";
 import { limitedStoreBeta, validateOrigin } from "./config";
 import { assertInternalBetaRequest } from "./internal-beta-policy";
+import { serviceStoreKitSandboxEnabled } from "./service-purchase-config";
 import type { Session } from "./types";
 import { apiFailureMessage } from "./api-feedback";
 import {
@@ -52,7 +53,19 @@ export async function request<T>(
 ): Promise<T> {
   if (!path.startsWith("/api/") || path.includes(".."))
     throw new Error("Invalid API path");
-  assertInternalBetaRequest(limitedStoreBeta, path, data === undefined ? "GET" : "POST");
+  assertInternalBetaRequest(
+    limitedStoreBeta,
+    path,
+    data === undefined ? "GET" : "POST",
+    serviceStoreKitSandboxEnabled &&
+      !!data &&
+      typeof data === "object" &&
+      "allow_storekit_sandbox" in data &&
+      data.allow_storekit_sandbox === true &&
+      !("allow_test_store" in data) &&
+      "platform" in data &&
+      data.platform === "ios",
+  );
   const url = validateOrigin() + path;
   const requestBody = data === undefined ? undefined : JSON.stringify(data);
   const controller = new AbortController();
