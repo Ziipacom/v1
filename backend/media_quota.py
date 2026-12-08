@@ -60,6 +60,15 @@ def lock_admission(session, owner_id: int, *, nowait=True, missing_ok=False):
         raise MediaAdmissionError(409, 'Another media operation is in progress. Please retry shortly.') from exc
 
 
+def lock_storage_admission(session, owner_id: int, *, nowait=True, missing_ok=False):
+    from commerce_billing import apply_storage_refresh, prepare_storage_refresh
+    prepared = prepare_storage_refresh(session, owner_id)
+    owner = lock_admission(session, owner_id, nowait=nowait, missing_ok=missing_ok)
+    if owner:
+        apply_storage_refresh(session, owner_id, prepared)
+    return owner
+
+
 def usage(session, owner_id: int | None, *, exclude_reservation_id=None):
     # Lazy import avoids creator -> quota -> creator import initialization cycles.
     from creator import CreatorMedia, PendingUpload

@@ -29,7 +29,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app import Base, User, cache, settings
 from creator import CreatorItem, CreatorMedia, ItemInput, Overlay, OVERLAY_LAYOUT
 from storage_services import LocalStorage, object_key, storage
-from media_quota import lock_admission, require_capacity, MediaAdmissionError, config as quota_config
+from media_quota import lock_admission, lock_storage_admission, require_capacity, MediaAdmissionError, config as quota_config
 from timeline_edit import EFFECT_FILTERS, checked_timeline
 
 
@@ -756,7 +756,7 @@ def process_job(session_factory, job_id: str, claim: str):
             output, duration = render_files(snapshot, work)
             digest = hashlib.sha256(output.read_bytes()).hexdigest()
             with session_factory() as session:
-                user = lock_admission(session, owner_id, nowait=False, missing_ok=True)
+                user = lock_storage_admission(session, owner_id, nowait=False, missing_ok=True)
                 job = session.scalar(select(RenderJob).where(RenderJob.id == job_id).with_for_update())
                 if not user or not job or job.status != 'processing' or job.claim_token != claim:
                     return

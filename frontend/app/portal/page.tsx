@@ -28,7 +28,8 @@ export default function Portal() {
   useEffect(() => {
     if (!member || framed !== false) return;
     const next = new URLSearchParams(window.location.search).get('next');
-    const view = next === 'admin' || next === 'publishing' ? `?view=${next}` : '';
+    const view = next === 'services' ? '?view=store&tab=services'
+      : next === 'admin' || next === 'publishing' ? `?view=${next}` : '';
     window.location.replace(`/studio/index.html${view}`);
   }, [member, framed]);
   async function refresh() {

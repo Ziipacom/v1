@@ -59,6 +59,7 @@ import {
   compactStudioEntry,
   destinationFromSearch,
   destinationSearch,
+  portalSignInPath,
 } from "./lib/desktop-navigation";
 import { composerRouteId } from "./lib/composer-navigation";
 import { isDeviceCalendarAppLink } from "./lib/calendar-connections";
@@ -244,9 +245,7 @@ function NavigationContent() {
               window.location.origin,
             );
             if (window.parent === window)
-              window.location.assign(
-                studioEntry === "Publishing" ? "/portal?next=publishing" : "/portal",
-              );
+              window.location.assign(portalSignInPath(window.location.search));
           }}
         />
       </SafeAreaView>

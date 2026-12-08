@@ -50,6 +50,7 @@ export type ServicePlan = {
   storage_gib: number;
   summary: string;
 };
+export type CheckoutEnvironment = "store" | "test_store";
 export type Services = {
   catalog: {
     pricing_status: string;
@@ -67,7 +68,15 @@ export type Services = {
   };
   billing_enabled: boolean;
   available_platforms: string[];
-  grants: { plan: string; expires_at: string; store: string; sandbox: boolean }[];
+  checkout_environment?: CheckoutEnvironment | null;
+  restore_platforms?: string[];
+  grants: {
+    plan: string;
+    product: string;
+    expires_at: string;
+    store: string;
+    sandbox: boolean;
+  }[];
   storage: { used_bytes: number; limit_bytes: number };
   purchase_requirements: string;
 };
@@ -75,13 +84,16 @@ export type PurchaseContext = {
   app_user_id: string;
   public_key: string;
   product_plans: Record<string, string>;
+  checkout_environment: CheckoutEnvironment;
 };
+export type PurchaseOutcome = "submitted" | "cancelled" | "pending";
 export type PurchaseOption = {
   id: string;
+  product: string;
   plan: string;
   title: string;
   price: string;
-  purchase: () => Promise<void>;
+  purchase: () => Promise<PurchaseOutcome>;
 };
 
 export const productCategories: { id: ProductCategory; title: string }[] = [

@@ -3,23 +3,37 @@
 Disabled until products, prices, provider agreements and budget caps are reviewed.
 Client receipts and webhook entitlement claims are NEVER accepted as grants.
 """
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hmac
 import json
 from pathlib import Path
+from typing import Literal
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 import httpx
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import DateTime, ForeignKey, JSON, String, delete, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
+from starlette.concurrency import run_in_threadpool
 
-from app import Base, User, current_user, db, guard
+from app import Base, User, current_user, db, guard, settings as app_settings
 
 CATALOG = json.loads((Path(__file__).parent / 'commerce-catalog.json').read_text(encoding='utf8'))
 PLANS = {plan['id']: plan for plan in CATALOG['plans']}
+STORAGE_PLANS = frozenset({'storage_10', 'storage_50'})
+TEST_STORAGE_PLAN = 'storage_2'
+TEST_STORE = 'test_store'
+TEST_ENVIRONMENTS = frozenset({'development', 'test', 'staging'})
+Platform = Literal['ios', 'android', 'web']
+PLATFORMS = ('ios', 'android', 'web')
+STORE_PLATFORM = {
+    'app_store': 'ios', 'play_store': 'android', 'rc_billing': 'web',
+    'stripe': 'web', 'paddle': 'web',
+}
+SNAPSHOT_MAX_AGE = timedelta(minutes=15)
 router = APIRouter(prefix='/api/services', dependencies=[Depends(current_user)])
 webhooks = APIRouter(prefix='/api/services/webhooks')
 
@@ -35,10 +49,22 @@ class BillingSettings(BaseSettings):
     web_public_key: str = ''
     # Explicit allowlist: product identifier -> one reviewed package ID.
     product_plans: dict[str, str] = Field(default_factory=dict)
+    # Legacy mapped products may still be verified. Checkout needs a reviewed platform.
+    product_platforms: dict[str, Platform] = Field(default_factory=dict)
+    test_store_enabled: bool = False
+    test_store_public_key: str = ''
+    test_store_product_id: str = ''
+    test_store_user_ids: set[int] = Field(default_factory=set)
     model_config = SettingsConfigDict(env_prefix='BILLING_', env_file='.env', extra='ignore')
 
 
 config = BillingSettings()
+
+
+class PurchaseRequest(BaseModel):
+    platform: Platform
+    purpose: Literal['purchase', 'restore'] = 'purchase'
+    allow_test_store: bool = Field(default=False, strict=True)
 
 
 class BillingAccount(Base):
@@ -62,8 +88,61 @@ def clock():
     return datetime.now(timezone.utc)
 
 
-def enabled():
+def store_enabled():
     return bool(config.enabled and config.revenuecat_secret and config.product_plans)
+
+
+def store_public_key(platform: Platform):
+    key = {'ios': config.ios_public_key, 'android': config.android_public_key,
+           'web': config.web_public_key}[platform]
+    prefix = {'ios': 'appl_', 'android': 'goog_', 'web': 'rcb_'}[platform]
+    return key if key.startswith(prefix) and key != config.revenuecat_secret else ''
+
+
+def webhook_configured():
+    return len(config.webhook_authorization.strip()) >= 32
+
+
+def plan_fits_capacity(plan):
+    from media_quota import config as quota
+    return quota.owner_max_bytes < PLANS[plan]['storage_gib'] * 1024 ** 3 <= quota.project_max_bytes
+
+
+def test_mode():
+    return config.test_store_enabled and app_settings.environment.strip().lower() in TEST_ENVIRONMENTS
+
+
+def test_store_ready():
+    key = config.test_store_public_key
+    secret = config.revenuecat_secret
+    product = config.test_store_product_id
+    return (test_mode() and config.enabled and config.allow_sandbox and config.storage_upgrades_enabled
+            and key.startswith('test_') and len(key) > len('test_')
+            and secret.startswith('sk_') and len(secret) > len('sk_')
+            and webhook_configured() and bool(config.test_store_user_ids)
+            and bool(product) and product == product.strip() and product not in config.product_plans
+            and plan_fits_capacity(TEST_STORAGE_PLAN))
+
+
+def test_store_eligible(owner_id):
+    return owner_id in config.test_store_user_ids and test_store_ready()
+
+
+def can_verify(owner_id):
+    return store_enabled() or test_store_eligible(owner_id)
+
+
+def checkout_products(platform: Platform):
+    if (test_mode() or not (store_enabled() and store_public_key(platform)
+                           and config.storage_upgrades_enabled and webhook_configured())):
+        return {}
+    return {
+        product: plan
+        for product, plan in config.product_plans.items()
+        if (product and product != config.test_store_product_id and plan in STORAGE_PLANS
+            and config.product_platforms.get(product) == platform
+            and plan_fits_capacity(plan))
+    }
 
 
 def account(session, owner_id):
@@ -71,16 +150,66 @@ def account(session, owner_id):
     lock_owner(session, owner_id)
     row = session.get(BillingAccount, owner_id)
     if not row:
+        if not session.get(User, owner_id, populate_existing=True):
+            raise HTTPException(404, 'Your account is no longer available.')
         row = BillingAccount(owner_id=owner_id); session.add(row); session.flush()
     return row
 
 
-def verified_snapshot(value, now=None):
-    """Subscription-only allowlist; reject sandbox, refunds, promotions and lifetime grants."""
+def store_matches(product, store):
+    if not isinstance(store, str) or store not in STORE_PLATFORM:
+        return False
+    platform = config.product_platforms.get(product)
+    return platform is None or platform == STORE_PLATFORM[store]
+
+
+def grant_plan(product, store, sandbox, owner_id):
+    if type(sandbox) is not bool:
+        return None
+    if store == TEST_STORE:
+        if (sandbox and product == config.test_store_product_id and test_store_eligible(owner_id)):
+            return TEST_STORAGE_PLAN
+        return None
+    if product == config.test_store_product_id or not store_matches(product, store):
+        return None
+    plan = config.product_plans.get(product)
+    if plan in PLANS and plan not in ('free', TEST_STORAGE_PLAN) and (config.allow_sandbox or not sandbox):
+        return plan
+    return None
+
+
+def identified_subscription(entitlement, subscriptions):
+    identifier = entitlement.get('product_identifier')
+    if not isinstance(identifier, str) or not identifier:
+        return None
+    base, separator, suffix = identifier.partition(':')
+    exact = subscriptions.get(identifier)
+    subscription = exact if isinstance(exact, dict) else subscriptions.get(base)
+    if not isinstance(subscription, dict) or not base or (separator and not suffix):
+        return None
+    source_plan = subscription.get('product_plan_identifier')
+    entitlement_plan = entitlement.get('product_plan_identifier')
+    if any(value is not None and (not isinstance(value, str) or not value or ':' in value)
+           for value in (source_plan, entitlement_plan, suffix if separator else None)):
+        return None
+    # Get Customer uses bare subscription keys with the base plan recorded
+    # separately. Older plans without a suffix keep their exact identifiers.
+    attested_plan = source_plan or (suffix if isinstance(exact, dict) else None)
+    if (separator and suffix != attested_plan) or (entitlement_plan and entitlement_plan != attested_plan):
+        return None
+    return (f'{base}:{attested_plan}' if attested_plan else identifier), subscription
+
+
+def verified_snapshot(value, now=None, *, external_id=None, owner_id=None):
+    """Verify active mapped subscriptions and scope Test Store grants to allowed testers."""
     current = now or clock()
     if not isinstance(value, dict) or not isinstance(value.get('subscriber'), dict):
         raise ValueError('Invalid provider snapshot')
     subscriber = value['subscriber']
+    original = subscriber.get('original_app_user_id')
+    if external_id and isinstance(original, str) and original.startswith('ziipa_') and original != external_id:
+        # Do not grant to a different Ziipa account if a provider profile was aliased.
+        return {'grants': []}
     entitlements = subscriber.get('entitlements', {})
     subscriptions = subscriber.get('subscriptions', {})
     if not isinstance(entitlements, dict) or not isinstance(subscriptions, dict):
@@ -88,25 +217,26 @@ def verified_snapshot(value, now=None):
     grants = []
     for entitlement in entitlements.values():
         if not isinstance(entitlement, dict): continue
-        product = entitlement.get('product_identifier')
-        plan = config.product_plans.get(product) if isinstance(product, str) else None
-        subscription = subscriptions.get(product, {})
-        if plan not in PLANS or plan == 'free' or not isinstance(subscription, dict): continue
+        source = identified_subscription(entitlement, subscriptions)
+        if source is None: continue
+        product, subscription = source
+        store = subscription.get('store')
+        sandbox = subscription.get('is_sandbox')
+        plan = grant_plan(product, store, sandbox, owner_id)
+        if not plan or (store == TEST_STORE and (not external_id or original != external_id)):
+            continue
         expires = utc(entitlement.get('expires_date'))
         source_expires = utc(subscription.get('expires_date'))
         purchased = utc(subscription.get('purchase_date'))
         if (not expires or not source_expires or not purchased or purchased > current + timedelta(minutes=5)
-                or min(expires, source_expires) <= current or subscription.get('refunded_at')
-                or type(subscription.get('is_sandbox')) is not bool
-                or (subscription['is_sandbox'] and not config.allow_sandbox)
-                or subscription.get('store') not in ('app_store', 'play_store', 'stripe', 'rc_billing', 'paddle')):
+                or min(expires, source_expires) <= current or subscription.get('refunded_at')):
             continue
         grants.append({'plan': plan, 'product': product, 'expires_at': min(expires, source_expires).isoformat(),
-                       'store': subscription['store'], 'sandbox': subscription['is_sandbox']})
+                       'store': store, 'sandbox': sandbox})
     return {'grants': grants}
 
 
-def fetch_snapshot(external_id):
+def fetch_snapshot(external_id, *, owner_id):
     # Fixed origin, random own-account ID, no user URL or redirects.
     try:
         with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
@@ -118,24 +248,73 @@ def fetch_snapshot(external_id):
                     size += len(part)
                     if size > 256000: raise ValueError('Oversized snapshot')
                     pieces.append(part)
-        return verified_snapshot(json.loads(b''.join(pieces)))
+        return verified_snapshot(json.loads(b''.join(pieces)), external_id=external_id, owner_id=owner_id)
     except (httpx.HTTPError, ValueError, TypeError):
         raise HTTPException(503, 'Purchases cannot be verified right now. No new access was granted; please retry.') from None
 
 
-def active_grants(row):
-    if not enabled() or not row or not row.verified_at: return []
-    stamp = row.verified_at.replace(tzinfo=timezone.utc) if row.verified_at.tzinfo is None else row.verified_at
-    # A short freshness window also bounds refund/transfer propagation if webhooks fail.
-    if stamp < clock() - timedelta(minutes=15): return []
+def verification_time(row):
+    stamp = row.verified_at
+    return stamp.replace(tzinfo=timezone.utc) if stamp and stamp.tzinfo is None else stamp
+
+
+def eligible_grants(row):
     return [grant for grant in row.snapshot.get('grants', [])
-            if grant.get('plan') in PLANS and utc(grant.get('expires_at')) and utc(grant['expires_at']) > clock()
-            and (config.allow_sandbox or not grant.get('sandbox'))]
+            if grant.get('plan') in PLANS
+            and grant_plan(grant.get('product'), grant.get('store'), grant.get('sandbox'), row.owner_id) == grant['plan']]
+
+
+def active_grants(row):
+    if not row or not row.verified_at or not can_verify(row.owner_id): return []
+    current = clock()
+    # A short freshness window also bounds refund/transfer propagation if webhooks fail.
+    if verification_time(row) < current - SNAPSHOT_MAX_AGE: return []
+    return [grant for grant in eligible_grants(row)
+            if (expires := utc(grant.get('expires_at'))) and expires > current]
+
+
+@dataclass(frozen=True)
+class StorageRefresh:
+    external_id: str
+    previous_verification: datetime
+    snapshot: dict
+
+
+def prepare_storage_refresh(session, owner_id):
+    """Fetch a stale paid snapshot before taking the project or owner lock."""
+    if not (can_verify(owner_id) and config.storage_upgrades_enabled):
+        return None
+    row = session.get(BillingAccount, owner_id)
+    if not row or not row.verified_at:
+        return None
+    current = clock()
+    stamp = verification_time(row)
+    expires = [value for grant in eligible_grants(row)
+               if (value := utc(grant.get('expires_at')))]
+    if not expires or (stamp >= current - SNAPSHOT_MAX_AGE and min(expires) > current):
+        return None
+    try:
+        return StorageRefresh(row.external_id, stamp, fetch_snapshot(row.external_id, owner_id=owner_id))
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        return None
+
+
+def apply_storage_refresh(session, owner_id, prepared):
+    """Apply only if a webhook or another request has not verified a newer state."""
+    if prepared is None:
+        return
+    row = session.get(BillingAccount, owner_id, populate_existing=True)
+    if (row and row.external_id == prepared.external_id
+            and verification_time(row) == prepared.previous_verification):
+        row.snapshot = prepared.snapshot
+        row.verified_at = clock()
 
 
 def storage_limit(session, owner_id, free_limit):
     if not config.storage_upgrades_enabled: return free_limit
-    grants = active_grants(session.get(BillingAccount, owner_id))
+    grants = active_grants(session.get(BillingAccount, owner_id, populate_existing=True))
     return max([free_limit, *(PLANS[grant['plan']]['storage_gib'] * 1024 ** 3 for grant in grants)])
 
 
@@ -143,44 +322,59 @@ def status(session, user):
     from media_quota import usage, config as quota
     row = session.get(BillingAccount, user.id)
     grants = active_grants(row)
-    return {'catalog': CATALOG, 'billing_enabled': enabled(), 'grants': grants,
+    sandbox = test_store_eligible(user.id)
+    checkout = list(PLATFORMS) if sandbox else [platform for platform in PLATFORMS if checkout_products(platform)]
+    restore = list(PLATFORMS) if sandbox else [platform for platform in PLATFORMS
+               if not test_mode() and store_enabled() and store_public_key(platform)]
+    catalog_data = {**CATALOG, 'plans': [plan for plan in CATALOG['plans']
+                    if sandbox or plan['id'] != TEST_STORAGE_PLAN]}
+    return {'catalog': catalog_data, 'billing_enabled': can_verify(user.id), 'grants': grants,
             'storage': {'used_bytes': usage(session, user.id), 'limit_bytes': storage_limit(session, user.id, quota.owner_max_bytes)},
-            'purchase_requirements': 'Prices are drafts. Purchases require configured store products, commercial terms and budget approval.',
-            'provider': 'revenuecat', 'available_platforms': [platform for platform, key in
-                [('ios', config.ios_public_key), ('android', config.android_public_key), ('web', config.web_public_key)]
-                if enabled() and key]}
+            'purchase_requirements': 'Your platform provides the checkout price.' if checkout else 'Services purchases are currently unavailable.',
+            'provider': 'revenuecat', 'available_platforms': checkout,
+            'restore_platforms': restore,
+            'checkout_environment': TEST_STORE if sandbox else 'store' if checkout else None}
 
 
 @router.get('/catalog')
 def catalog(response: Response, user: User = Depends(current_user), session: Session = Depends(db)):
     response.headers['Cache-Control'] = 'private, no-store'
     row = session.get(BillingAccount, user.id)
-    if enabled() and row:
-        stamp = row.verified_at
-        stamp = stamp.replace(tzinfo=timezone.utc) if stamp and stamp.tzinfo is None else stamp
+    if can_verify(user.id) and row:
+        stamp = verification_time(row)
         if not stamp or stamp < clock() - timedelta(minutes=5):
             row = account(session, user.id)
-            row.snapshot = fetch_snapshot(row.external_id); row.verified_at = clock(); session.commit()
+            row.snapshot = fetch_snapshot(row.external_id, owner_id=row.owner_id); row.verified_at = clock(); session.commit()
     return status(session, user)
 
 
 @router.post('/purchase-context', dependencies=[Depends(guard)])
-def purchase_context(data: dict, response: Response, user: User = Depends(current_user), session: Session = Depends(db)):
+def purchase_context(data: PurchaseRequest, response: Response, user: User = Depends(current_user), session: Session = Depends(db)):
     response.headers['Cache-Control'] = 'private, no-store'
-    platform = data.get('platform')
-    key = {'ios': config.ios_public_key, 'android': config.android_public_key, 'web': config.web_public_key}.get(platform)
-    if not enabled() or not key:
-        raise HTTPException(503, 'Purchases are not activated. These packages and prices are proposals only.')
+    purchase = data.purpose == 'purchase'
+    if data.allow_test_store != test_mode():
+        raise HTTPException(503, 'Purchases are unavailable on this platform.')
+    if test_mode():
+        checkout_environment = TEST_STORE
+        key = config.test_store_public_key if test_store_eligible(user.id) else ''
+        products = {config.test_store_product_id: TEST_STORAGE_PLAN} if key and purchase else {}
+    else:
+        checkout_environment = 'store'
+        key = store_public_key(data.platform) if store_enabled() else ''
+        products = checkout_products(data.platform) if purchase else {}
+    if not key or (purchase and not products):
+        raise HTTPException(503, 'Purchases are unavailable on this platform.')
     row = account(session, user.id); session.commit()
     return {'app_user_id': row.external_id, 'public_key': key,
-            'product_plans': config.product_plans, 'storage_upgrades_enabled': config.storage_upgrades_enabled}
+            'product_plans': products, 'storage_upgrades_enabled': config.storage_upgrades_enabled,
+            'checkout_environment': checkout_environment}
 
 
 @router.post('/refresh', dependencies=[Depends(guard)])
 def refresh(user: User = Depends(current_user), session: Session = Depends(db)):
-    if not enabled(): raise HTTPException(503, 'Purchase verification is not configured.')
+    if not can_verify(user.id): raise HTTPException(503, 'Purchase verification is not configured.')
     row = account(session, user.id)
-    row.snapshot = fetch_snapshot(row.external_id); row.verified_at = clock()
+    row.snapshot = fetch_snapshot(row.external_id, owner_id=row.owner_id); row.verified_at = clock()
     session.commit()
     return status(session, user)
 
@@ -188,7 +382,7 @@ def refresh(user: User = Depends(current_user), session: Session = Depends(db)):
 @webhooks.post('/revenuecat')
 async def webhook(request: Request, session: Session = Depends(db)):
     secret = config.webhook_authorization
-    if not enabled() or len(secret) < 32:
+    if not (store_enabled() or test_store_ready()) or not webhook_configured():
         raise HTTPException(503, 'Billing is not activated.')
     if not hmac.compare_digest(request.headers.get('authorization', '').encode('utf8'), secret.encode('utf8')):
         raise HTTPException(401, 'Not authorized.')
@@ -198,20 +392,38 @@ async def webhook(request: Request, session: Session = Depends(db)):
         if len(body) > 65536: raise HTTPException(413, 'Event too large.')
     try:
         event = json.loads(body)['event']
-        ids = {event.get('app_user_id')}
+        aliases = event.get('aliases', [])
+        if not isinstance(aliases, list):
+            raise ValueError()
+        candidates = [event.get('app_user_id'), event.get('original_app_user_id'), *aliases]
         if event.get('type') == 'TRANSFER':
-            ids.update(event.get('transferred_from', [])); ids.update(event.get('transferred_to', []))
-        ids = {value for value in ids if isinstance(value, str) and len(value) <= 48}
+            for field in ('transferred_from', 'transferred_to'):
+                transferred = event.get(field, [])
+                if not isinstance(transferred, list):
+                    raise ValueError()
+                candidates.extend(transferred)
+        ids = {value for value in candidates
+               if isinstance(value, str) and value.startswith('ziipa_') and len(value) <= 48}
         if len(ids) > 20: raise ValueError()
     except (ValueError, TypeError, KeyError, AttributeError):
         raise HTTPException(400, 'Invalid event.') from None
     # Ignore all embedded grant/payment claims. Re-fetch current provider truth;
     # duplicated and out-of-order events cannot replay old access.
-    owners = list(session.scalars(select(BillingAccount.owner_id).where(BillingAccount.external_id.in_(ids)).order_by(BillingAccount.owner_id)))
-    for owner_id in owners:
-        row = account(session, owner_id)
-        row.snapshot = fetch_snapshot(row.external_id); row.verified_at = clock()
-    session.commit()
+    def reconcile():
+        from marketplace import lock_owner
+        owners = list(session.scalars(select(BillingAccount.owner_id).where(
+            BillingAccount.external_id.in_(ids)).order_by(BillingAccount.owner_id)))
+        for owner_id in owners:
+            if not can_verify(owner_id):
+                continue
+            lock_owner(session, owner_id)
+            row = session.get(BillingAccount, owner_id, populate_existing=True)
+            if not row or row.external_id not in ids:
+                continue
+            row.snapshot = fetch_snapshot(row.external_id, owner_id=row.owner_id); row.verified_at = clock()
+        session.commit()
+
+    await run_in_threadpool(reconcile)
     return {'ok': True}
 
 

@@ -10,10 +10,11 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator, model_serializer
 from sqlalchemy import ForeignKey, String, JSON, DateTime, select, func, delete, update, or_, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, Session
+from starlette.concurrency import run_in_threadpool
 from app import Base, User, db, current_user, guard, settings
 from catalog import CATALOG
 from storage_services import LocalStorage, object_key, storage
-from media_quota import lock_admission, available_bytes, require_capacity, MediaAdmissionError
+from media_quota import lock_admission, lock_storage_admission, available_bytes, require_capacity, MediaAdmissionError
 from timeline_edit import TimelineEdit, VisualEffect
 
 router = APIRouter(prefix='/api/creator', dependencies=[Depends(current_user)])
@@ -804,7 +805,7 @@ async def upload(request: Request, user: User = Depends(current_user), session: 
     content_type = request.headers.get('content-type', '').split(';')[0]
     if content_type not in ALLOWED_MEDIA:
         raise HTTPException(415, 'Choose a supported image, video, or audio creator file.')
-    lock_admission(session, user.id)
+    await run_in_threadpool(lock_storage_admission, session, user.id)
     max_size = min(100 * 1024 * 1024, available_bytes(session, user.id))
     if max_size <= 0:
         raise HTTPException(413, 'Media storage limit reached. No upload capacity is available.')
@@ -838,7 +839,7 @@ def presign_upload(data: UploadReservation, user: User = Depends(current_user), 
         return {'mode': 'api', 'url': media_url(''), 'method': 'POST', 'headers': {'Content-Type': data.content_type}}
     if data.content_type not in ALLOWED_MEDIA:
         raise HTTPException(415, 'Choose a supported image, video, or audio creator file.')
-    lock_admission(session, user.id)
+    lock_storage_admission(session, user.id)
     # Keep expired reservation IDs as cleanup anchors. The quota excludes them,
     # but deleting their rows here could orphan a failed copy's private target.
     require_capacity(session, user.id, data.size)
@@ -855,7 +856,7 @@ def presign_upload(data: UploadReservation, user: User = Depends(current_user), 
 def complete_upload(media_id: str, user: User = Depends(current_user), session: Session = Depends(db)):
     # Reservation -> committed media must use the same lock as uploads/renders,
     # otherwise separate SUM queries could miss an in-flight conversion.
-    lock_admission(session, user.id)
+    lock_storage_admission(session, user.id)
     row = session.get(PendingUpload, media_id)
     if not row or row.owner_id != user.id:
         raise HTTPException(404, 'Upload reservation not found.')

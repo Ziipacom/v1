@@ -81,6 +81,17 @@ test('a signed-out Publishing handoff keeps its destination through portal sign-
   await portal.api.clearSession();
   assert.equal(portal.redirects.at(-1),'/portal');
 });
+test('a signed-out Services handoff keeps only the allowlisted Store tab through portal sign-in',async()=>{
+  const portal=loadApi(true,{detail:'Sign in required'},401,true,'?view=store&tab=services');
+  assert.equal(await portal.api.readSession(),null);
+  assert.deepEqual(portal.redirects,['/portal?next=services']);
+  await portal.api.clearSession();
+  assert.equal(portal.redirects.at(-1),'/portal');
+
+  const ambiguous=loadApi(true,{detail:'Sign in required'},401,true,'?view=store&tab=services&tab=sell');
+  assert.equal(await ambiguous.api.readSession(),null);
+  assert.deepEqual(ambiguous.redirects,['/portal']);
+});
 test('API helper rejects arbitrary URLs before credentials can leave the API', async()=>{
   const {api,calls}=loadApi(true);
   await assert.rejects(api.request('https://evil.test/api/creator/items'));

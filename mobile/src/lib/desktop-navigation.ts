@@ -244,6 +244,14 @@ export function compactStudioEntry(search: string) {
     : "Studio";
 }
 
+export function portalSignInPath(search: string): string {
+  const destination = destinationFromSearch(search);
+  if (destination?.screen === "Publishing") return "/portal?next=publishing";
+  if (destination?.screen === "Store" && destination.params?.tab === "services")
+    return "/portal?next=services";
+  return "/portal";
+}
+
 export function destinationSearch(
   screen: string,
   params?: Record<string, unknown>,

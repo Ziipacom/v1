@@ -15,7 +15,7 @@ import live_recordings as recordings
 from live_recordings import LiveRecording
 from live_recordings_download import RecordingDownloadError, download
 from live_webhooks import lock_owner, recording_binding
-from media_quota import lock_admission, require_capacity
+from media_quota import lock_storage_admission, require_capacity
 from storage_services import LocalStorage, storage
 
 _successful_scan = False
@@ -86,7 +86,7 @@ def locked(session, identity, token, *, admission=False):
     seed = session.get(LiveRecording, identity)
     if not seed:
         return None
-    owner = lock_admission(session, seed.owner_id, nowait=False, missing_ok=True) if admission else lock_owner(session, seed.owner_id)
+    owner = lock_storage_admission(session, seed.owner_id, nowait=False, missing_ok=True) if admission else lock_owner(session, seed.owner_id)
     row = session.scalar(select(LiveRecording).where(LiveRecording.id == identity).with_for_update()
         .execution_options(populate_existing=True))
     if not owner or not row or row.status != 'processing' or row.lease_token != token or not recordings.valid_authority(session, row):

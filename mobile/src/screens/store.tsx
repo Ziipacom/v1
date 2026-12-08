@@ -3,7 +3,6 @@ import { LinearGradient } from "expo-linear-gradient";
 import {
   ActivityIndicator,
   Image,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -22,9 +21,7 @@ import {
   Package,
   Pencil,
   RefreshCw,
-  ShoppingBag,
   SlidersHorizontal,
-  Sparkles,
   Store,
 } from "lucide-react-native";
 import { useZiipa } from "../provider";
@@ -32,7 +29,7 @@ import { color, font, styles, useTheme } from "../theme";
 import { Action, Empty, Field, Notice, Pill } from "../components/ui";
 import { FloatButton, Sheet } from "../components/floating";
 import { useDesktopLayout } from "../components/desktop-layout";
-import { Disclosure } from "../components/disclosure";
+import { StoreServices } from "../components/store-services";
 import { StoreSellWizard } from "../components/store-sell-wizard";
 import { StoreMediaUploader } from "../components/store-media-uploader";
 import { StoreCategories } from "../components/store-categories";
@@ -44,9 +41,7 @@ import {
 import { SponsoredAdCard, useSponsoredAd } from "../components/sponsored-ad";
 import { applyListingSuggestion, type SellStep } from "../lib/store-flow";
 import { uploadMedia } from "../lib/api";
-import { limitedStoreBeta } from "../lib/config";
 import { useStorePhotoSource } from "../lib/store-photo-source";
-import { serviceOptions, restoreServices } from "../lib/service-purchases";
 import {
   centsFromText,
   canEditProduct,
@@ -57,9 +52,6 @@ import {
   type Listing,
   type ListingDraft,
   type MarketPage,
-  type PurchaseContext,
-  type PurchaseOption,
-  type Services,
   type StoreMine,
   type Storefront,
   type Suggestion,
@@ -299,7 +291,6 @@ function ScopedStoreScreen({
   );
   const [mine, setMine] = useState<StoreMine | null>(null);
   const [store, setStore] = useState<Storefront | null>(null);
-  const [services, setServices] = useState<Services | null>(null);
   const [items, setItems] = useState<Listing[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [sellerStore, setSellerStore] =
@@ -325,12 +316,7 @@ function ScopedStoreScreen({
   const [photoEpoch, setPhotoEpoch] = useState(0);
   const [photoPaths, setPhotoPaths] = useState<Record<string, string>>({});
   const [mediaTypes, setMediaTypes] = useState<Record<string, string>>({});
-  const [purchaseContext, setPurchaseContext] =
-    useState<PurchaseContext | null>(null);
-  const [options, setOptions] = useState<PurchaseOption[]>([]);
   const [openSellPanel, setOpenSellPanel] = useState<string | null>(null);
-  const [openServicePanel, setOpenServicePanel] = useState<string | null>(null);
-  const [openFeature, setOpenFeature] = useState<string | null>(null);
   const scope = useRef({ token: session?.access_token, alive: true });
   scope.current.token = session?.access_token;
   const operation = useRef(false);
@@ -363,26 +349,21 @@ function ScopedStoreScreen({
   const loadAccount = useCallback(
     async (reloadStore = false) => {
       const token = session?.access_token;
-      const results = await Promise.allSettled([
-        api<StoreMine>("/api/store/mine"),
-        api<Services>("/api/services/catalog"),
-      ]);
-      if (!validFor(token)) return;
-      if (results[0].status === "fulfilled") {
-        setMine(results[0].value);
-        const confirmedStore = results[0].value.storefront;
+      try {
+        const result = await api<StoreMine>("/api/store/mine");
+        if (!validFor(token)) return;
+        setMine(result);
         setStore((current) =>
-          reloadStore || current === null ? confirmedStore : current,
+          reloadStore || current === null ? result.storefront : current,
         );
-      }
-      if (results[1].status === "fulfilled") setServices(results[1].value);
-      for (const result of results)
-        if (result.status === "rejected")
+      } catch (cause) {
+        if (validFor(token))
           setError(
-            result.reason instanceof Error
-              ? result.reason.message
+            cause instanceof Error
+              ? cause.message
               : "Store could not load. Retry shortly.",
           );
+      }
     },
     [api, session?.access_token],
   );
@@ -439,12 +420,13 @@ function ScopedStoreScreen({
     ],
   );
   useEffect(() => {
-    if (session && !guest) void loadAccount();
-  }, [loadAccount, guest]);
+    if (session && !guest && tab !== "services") void loadAccount();
+  }, [loadAccount, guest, tab]);
   useEffect(() => {
+    if (tab === "services") return;
     const timer = setTimeout(() => void loadMarket(), 300);
     return () => clearTimeout(timer);
-  }, [loadMarket]);
+  }, [loadMarket, tab]);
 
   async function run(label: string, task: () => Promise<void>) {
     if (operation.current || !session || guest) return;
@@ -716,16 +698,18 @@ function ScopedStoreScreen({
                 Original work. Independent creators.
               </Text>
             </View>
-            <FloatButton
-              label="Refresh Store"
-              icon={RefreshCw}
-              onPress={() => {
-                setError("");
-                setPhotoEpoch((value) => value + 1);
-                void loadAccount(true);
-                void loadMarket();
-              }}
-            />
+            {tab !== "services" && (
+              <FloatButton
+                label="Refresh Store"
+                icon={RefreshCw}
+                onPress={() => {
+                  setError("");
+                  setPhotoEpoch((value) => value + 1);
+                  void loadAccount(true);
+                  void loadMarket();
+                }}
+              />
+            )}
           </View>
         )}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -772,7 +756,7 @@ function ScopedStoreScreen({
               </Pressable>
             ))}
           </View>
-          {!desktop && (
+          {!desktop && tab !== "services" && (
             <FloatButton
               label="Refresh Store"
               icon={RefreshCw}
@@ -785,8 +769,8 @@ function ScopedStoreScreen({
             />
           )}
         </View>
-        {!!error && <Notice text={error} error />}
-        {!!message && <Notice text={message} />}
+        {!!error && tab !== "services" && <Notice text={error} error />}
+        {!!message && tab !== "services" && <Notice text={message} />}
 
         {(tab === "browse" || tab === "sell") && !guest && (
           <MarketplacePaymentSettings sellerTools={tab === "sell"} />
@@ -1156,245 +1140,7 @@ function ScopedStoreScreen({
           </View>
         )}
 
-        {tab === "services" && (
-          <>
-            <View style={{ gap: 5 }}>
-              <Text style={[styles.heading, { fontSize: 23 }]}>Services</Text>
-              <Text style={styles.small}>
-                Manage your plan and storage across iPhone, Android and web.
-              </Text>
-            </View>
-            <View style={{ gap: 10 }}>
-              <Disclosure
-                title="Account & usage"
-                detail={
-                  services
-                    ? `${(services.storage.used_bytes / 1024 ** 3).toFixed(2)} of ${(services.storage.limit_bytes / 1024 ** 3).toFixed(0)} GiB used`
-                    : "Loading allowances…"
-                }
-                icon={Package}
-                expanded={openServicePanel === "usage"}
-                onToggle={() =>
-                  setOpenServicePanel(
-                    openServicePanel === "usage" ? null : "usage",
-                  )
-                }
-              >
-                <Text style={styles.body}>
-                  Your plan and storage allowance apply on every device.
-                </Text>
-                <Notice
-                  text={
-                    services?.purchase_requirements ||
-                    "Loading your account allowances…"
-                  }
-                />
-              </Disclosure>
-              {[
-                {
-                  id: "plans",
-                  title: "Creator plans",
-                  detail: "Free · Creator · Studio",
-                  storageOnly: false,
-                },
-                {
-                  id: "storage",
-                  title: "Storage add-ons",
-                  detail: "10 / 50 GiB planned options",
-                  storageOnly: true,
-                },
-              ].map(({ id, title, detail, storageOnly }) => (
-                <Disclosure
-                  key={id}
-                  title={title}
-                  detail={detail}
-                  icon={storageOnly ? Package : Sparkles}
-                  expanded={openServicePanel === id}
-                  onToggle={() =>
-                    setOpenServicePanel(openServicePanel === id ? null : id)
-                  }
-                >
-                  {services?.catalog.plans
-                    .filter(
-                      (plan) => storageOnly === plan.id.startsWith("storage_"),
-                    )
-                    .map((plan) => (
-                      <View
-                        key={plan.id}
-                        style={{
-                          borderBottomWidth: 1,
-                          borderBottomColor: color.border,
-                          paddingVertical: 14,
-                          gap: 8,
-                        }}
-                      >
-                        <View style={styles.between}>
-                          <Text style={[styles.heading, { fontSize: 18 }]}>
-                            {plan.name}
-                          </Text>
-                          <Text
-                            style={{
-                              color: color.lime,
-                              fontFamily: font.bold,
-                              fontSize: 17,
-                            }}
-                          >
-                            {plan.monthly_price_cents
-                              ? `${money(plan.monthly_price_cents)}/mo`
-                              : "Free"}
-                          </Text>
-                        </View>
-                        <Text style={styles.body}>{plan.summary}</Text>
-                        <Text style={styles.small}>
-                          {plan.storage_gib} GiB storage ·{" "}
-                          {plan.id === "free"
-                            ? "Current free allowance"
-                            : "Planned price · not yet on sale"}
-                        </Text>
-                        {services.grants.some(
-                          (grant) => grant.plan === plan.id,
-                        ) && (
-                          <Text style={{ color: color.lime }}>
-                            Verified on your account
-                          </Text>
-                        )}
-                        {options
-                          .filter((option) => option.plan === plan.id)
-                          .map((option) => (
-                            <Action
-                              key={option.id}
-                              title={`Review ${option.price} purchase`}
-                              disabled={!!busy}
-                              onPress={() =>
-                                void run("Opening checkout", async () => {
-                                  await option.purchase();
-                                  setServices(
-                                    await api<Services>(
-                                      "/api/services/refresh",
-                                      {},
-                                    ),
-                                  );
-                                  setMessage(
-                                    "Purchase checked. Your account access is updated above.",
-                                  );
-                                })
-                              }
-                            />
-                          ))}
-                      </View>
-                    ))}
-                </Disclosure>
-              ))}
-              <Disclosure
-                title="Feature limits"
-                detail={`${services?.catalog.features.length || 0} feature groups · free and planned upgrades`}
-                icon={SlidersHorizontal}
-                expanded={openServicePanel === "features"}
-                onToggle={() =>
-                  setOpenServicePanel(
-                    openServicePanel === "features" ? null : "features",
-                  )
-                }
-              >
-                {services?.catalog.features.map((feature) => (
-                  <Disclosure
-                    key={feature.id}
-                    title={feature.name}
-                    detail={feature.status.replaceAll("_", " ")}
-                    expanded={openFeature === feature.id}
-                    onToggle={() =>
-                      setOpenFeature(
-                        openFeature === feature.id ? null : feature.id,
-                      )
-                    }
-                  >
-                    <Text style={styles.body}>Free: {feature.free}</Text>
-                    <Text style={styles.body}>Proposed: {feature.upgrade}</Text>
-                    <Text style={styles.small}>{feature.activation}</Text>
-                  </Disclosure>
-                ))}
-              </Disclosure>
-              <Disclosure
-                title="Purchases & restore"
-                detail={
-                  services?.billing_enabled && !limitedStoreBeta
-                    ? "Review store prices or restore access"
-                    : "Purchases not activated"
-                }
-                icon={ShoppingBag}
-                expanded={openServicePanel === "purchases"}
-                onToggle={() =>
-                  setOpenServicePanel(
-                    openServicePanel === "purchases" ? null : "purchases",
-                  )
-                }
-              >
-                {services?.billing_enabled && !limitedStoreBeta && (
-                  <View style={group}>
-                    <Action
-                      title="Load available store prices"
-                      icon={ShoppingBag}
-                      disabled={!!busy}
-                      onPress={() =>
-                        void run("Loading purchases", async () => {
-                          const context = await api<PurchaseContext>(
-                            "/api/services/purchase-context",
-                            {
-                              platform: Platform.OS,
-                            },
-                          );
-                          setPurchaseContext(context);
-                          setOptions(await serviceOptions(context));
-                        })
-                      }
-                    />
-                    <Action
-                      title="Restore purchases"
-                      secondary
-                      disabled={!!busy}
-                      onPress={() =>
-                        void run("Restoring purchases", async () => {
-                          const context =
-                            purchaseContext ||
-                            (await api<PurchaseContext>(
-                              "/api/services/purchase-context",
-                              {
-                                platform: Platform.OS,
-                              },
-                            ));
-                          await restoreServices(context);
-                          setServices(
-                            await api<Services>("/api/services/refresh", {}),
-                          );
-                          setMessage(
-                            "Purchase status refreshed for your Ziipa account.",
-                          );
-                        })
-                      }
-                    />
-                    {Platform.OS !== "web" && (
-                      <Action
-                        title="Manage platform subscriptions"
-                        secondary
-                        onPress={() =>
-                          void Linking.openURL(
-                            Platform.OS === "ios"
-                              ? "https://apps.apple.com/account/subscriptions"
-                              : "https://play.google.com/store/account/subscriptions",
-                          )
-                        }
-                      />
-                    )}
-                  </View>
-                )}
-
-                {(!services?.billing_enabled || limitedStoreBeta) && (
-                  <Notice text="Purchases are unavailable. Planned packages are shown for reference; you will not be charged." />
-                )}
-              </Disclosure>
-            </View>
-          </>
-        )}
+        <StoreServices visible={tab === "services"} />
       </ScrollView>
       {openSellPanel && tab === "sell" && (
         <Sheet

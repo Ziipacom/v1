@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -16,6 +17,7 @@ from account_services import AccountState
 from admin_services import AdminUserState
 import commerce_billing as billing
 import marketplace as market
+import media_quota
 from media_quota import available_bytes
 from storage_services import LocalStorage
 
@@ -45,7 +47,16 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(billing.config, 'storage_upgrades_enabled', False)
     monkeypatch.setattr(billing.config, 'allow_sandbox', False)
     monkeypatch.setattr(billing.config, 'revenuecat_secret', '')
+    monkeypatch.setattr(billing.config, 'webhook_authorization', '')
+    monkeypatch.setattr(billing.config, 'ios_public_key', '')
+    monkeypatch.setattr(billing.config, 'android_public_key', '')
+    monkeypatch.setattr(billing.config, 'web_public_key', '')
     monkeypatch.setattr(billing.config, 'product_plans', {'ziipa_creator_monthly': 'creator'})
+    monkeypatch.setattr(billing.config, 'product_platforms', {})
+    monkeypatch.setattr(billing.config, 'test_store_enabled', False)
+    monkeypatch.setattr(billing.config, 'test_store_public_key', '')
+    monkeypatch.setattr(billing.config, 'test_store_product_id', '')
+    monkeypatch.setattr(billing.config, 'test_store_user_ids', set())
     import music_api
     monkeypatch.setattr(music_api, 'provider_status', lambda: {'available': False, 'model': None})
     with TestClient(api) as client:
@@ -212,12 +223,13 @@ def test_seller_store_header_respects_public_visibility_and_disable(ctx):
     assert result['storefront'] is None and result['items'] == []
 
 
-def provider_value(**changes):
-    expiry = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
-    sub = {'purchase_date': datetime.now(timezone.utc).isoformat(), 'expires_date': expiry,
+def provider_value(product='ziipa_creator_monthly', now=None, **changes):
+    now = now or datetime.now(timezone.utc)
+    expiry = (now + timedelta(days=1)).isoformat()
+    sub = {'purchase_date': now.isoformat(), 'expires_date': expiry,
            'is_sandbox': False, 'store': 'app_store', 'refunded_at': None, **changes}
-    return {'subscriber': {'entitlements': {'creator': {'product_identifier': 'ziipa_creator_monthly', 'expires_date': expiry}},
-                           'subscriptions': {'ziipa_creator_monthly': sub}}}
+    return {'subscriber': {'entitlements': {'creator': {'product_identifier': product, 'expires_date': expiry}},
+                           'subscriptions': {product: sub}}}
 
 
 @pytest.mark.parametrize('change', [{'is_sandbox': True}, {'is_sandbox': 'false'}, {'store': 'promotional'},
@@ -233,20 +245,308 @@ def test_native_and_web_have_same_account_entitlements_and_project_cap_still_app
     monkeypatch.setattr(billing.config, 'revenuecat_secret', 'server-only-test-key')
     monkeypatch.setattr(billing.config, 'ios_public_key', 'appl_public')
     monkeypatch.setattr(billing.config, 'web_public_key', 'rcb_public')
-    monkeypatch.setattr(billing, 'fetch_snapshot', lambda _: billing.verified_snapshot(provider_value()))
-    ios = ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).json()
-    web = ctx.client.post('/api/services/purchase-context', json={'platform': 'web'}).json()
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda _, **kwargs: billing.verified_snapshot(provider_value()))
+    ios = ctx.client.post('/api/services/purchase-context', json={'platform': 'ios', 'purpose': 'restore'}).json()
+    web = ctx.client.post('/api/services/purchase-context', json={'platform': 'web', 'purpose': 'restore'}).json()
     assert ios['app_user_id'] == web['app_user_id'] and ios['public_key'] != web['public_key']
+    assert ios['product_plans'] == web['product_plans'] == {}
     assert 'revenuecat_secret' not in ios
     refreshed = ctx.client.post('/api/services/refresh', json={}).json()
     assert refreshed['storage']['limit_bytes'] == 10 * 1024 ** 3
     assert ctx.client.get('/api/services/catalog').json()['grants'] == refreshed['grants']
-    import media_quota
     monkeypatch.setattr(media_quota.config, 'project_max_bytes', 12345)
     with ctx.factory() as session: assert available_bytes(session, ctx.users[0].id) == 12345
     ctx.actor['id'] = ctx.users[1].id
     assert ctx.client.get('/api/services/catalog').json()['grants'] == []
-    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'web'}).json()['app_user_id'] != ios['app_user_id']
+    assert ctx.client.post('/api/services/purchase-context', json={
+        'platform': 'web', 'purpose': 'restore'}).json()['app_user_id'] != ios['app_user_id']
+
+
+def configure_storage_purchases(monkeypatch):
+    for field, value in {
+        'enabled': True,
+        'storage_upgrades_enabled': True,
+        'revenuecat_secret': 'server-only-test-key',
+        'webhook_authorization': 'Bearer ' + 'x' * 40,
+        'ios_public_key': 'appl_fixture',
+        'android_public_key': 'goog_fixture',
+        'web_public_key': 'rcb_fixture',
+        'product_plans': {
+            'ios_storage_10': 'storage_10',
+            'android_storage_10:monthly': 'storage_10',
+            'web_storage_50': 'storage_50',
+            'legacy_storage_10': 'storage_10',
+            'ziipa_creator_monthly': 'creator',
+        },
+        'product_platforms': {
+            'ios_storage_10': 'ios', 'android_storage_10:monthly': 'android',
+            'web_storage_50': 'web', 'ziipa_creator_monthly': 'ios',
+        },
+    }.items():
+        monkeypatch.setattr(billing.config, field, value)
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda _, **kwargs: {'grants': []})
+    monkeypatch.setattr(media_quota.config, 'owner_max_bytes', 1024 ** 3)
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 50 * 1024 ** 3)
+
+
+def test_checkout_accepts_only_platform_storage_products_with_provisioned_capacity(ctx, monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    picks = {
+        'ios': {'ios_storage_10': 'storage_10'},
+        'android': {'android_storage_10:monthly': 'storage_10'},
+        'web': {'web_storage_50': 'storage_50'},
+    }
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['available_platforms'] == catalog['restore_platforms'] == list(picks)
+    contexts = [ctx.client.post('/api/services/purchase-context', json={'platform': platform}).json()
+                for platform in picks]
+    assert [context['product_plans'] for context in contexts] == list(picks.values())
+    assert len({context['app_user_id'] for context in contexts}) == 1
+    assert all(context['public_key'] != billing.config.revenuecat_secret for context in contexts)
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 6 * 1024 ** 3)
+    result = ctx.client.get('/api/services/catalog').json()
+    assert result['available_platforms'] == []
+    assert result['restore_platforms'] == list(picks)
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).status_code == 503
+    assert ctx.client.post('/api/services/purchase-context', json={
+        'platform': 'ios', 'purpose': 'restore'}).json()['product_plans'] == {}
+
+
+@pytest.mark.parametrize('platform', ['linux', 123, [], {}, None])
+def test_wrong_purchase_platform_has_a_validation_error(ctx, platform):
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': platform}).status_code == 422
+
+
+@pytest.mark.parametrize('disabled_setting', ['storage_upgrades_enabled', 'webhook_authorization',
+                                              'unbounded_project', 'owner_already_covers_plan'])
+def test_checkout_requires_enabled_fulfillment_and_webhook(ctx, monkeypatch, disabled_setting):
+    configure_storage_purchases(monkeypatch)
+    if disabled_setting == 'unbounded_project':
+        monkeypatch.setattr(media_quota.config, 'project_max_bytes', 0)
+    elif disabled_setting == 'owner_already_covers_plan':
+        monkeypatch.setattr(media_quota.config, 'owner_max_bytes', 50 * 1024 ** 3)
+    else:
+        monkeypatch.setattr(billing.config, disabled_setting, False if disabled_setting == 'storage_upgrades_enabled' else '')
+    assert ctx.client.get('/api/services/catalog').json()['available_platforms'] == []
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'web'}).status_code == 503
+
+
+TEST_STORE_SKU = 'ziipa_storage_2_monthly'
+
+
+def configure_test_store(monkeypatch, owner_id):
+    for field, value in {
+        'enabled': True,
+        'allow_sandbox': True,
+        'storage_upgrades_enabled': True,
+        'revenuecat_secret': 'sk_fixture',
+        'webhook_authorization': 'Bearer ' + 'x' * 40,
+        'product_plans': {},
+        'test_store_enabled': True,
+        'test_store_public_key': 'test_fixture',
+        'test_store_product_id': TEST_STORE_SKU,
+        'test_store_user_ids': {owner_id},
+    }.items():
+        monkeypatch.setattr(billing.config, field, value)
+    monkeypatch.setattr(core.settings, 'environment', 'staging')
+    monkeypatch.setattr(media_quota.config, 'owner_max_bytes', 1024 ** 3)
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 6 * 1024 ** 3)
+
+
+def test_allowlisted_sandbox_checkout_and_verified_storage_are_shared_across_clients(ctx, monkeypatch):
+    owner_id = ctx.users[0].id
+    configure_test_store(monkeypatch, owner_id)
+    initial = ctx.client.get('/api/services/catalog').json()
+    platforms = ['ios', 'android', 'web']
+    assert initial['checkout_environment'] == 'test_store'
+    assert initial['available_platforms'] == initial['restore_platforms'] == platforms
+    assert next(plan for plan in initial['catalog']['plans'] if plan['id'] == 'storage_2')['storage_gib'] == 2
+    assert initial['storage']['limit_bytes'] == 1024 ** 3
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).status_code == 503
+
+    contexts = [ctx.client.post('/api/services/purchase-context', json={
+        'platform': platform, 'allow_test_store': True}).json() for platform in platforms]
+    identity = contexts[0]['app_user_id']
+    assert all(context['app_user_id'] == identity and context['checkout_environment'] == 'test_store'
+               and context['public_key'] == 'test_fixture'
+               and context['product_plans'] == {TEST_STORE_SKU: 'storage_2'} for context in contexts)
+
+    received = []
+    payload = provider_value(TEST_STORE_SKU, store='test_store', is_sandbox=True)
+    payload['subscriber']['original_app_user_id'] = identity
+    real_client = httpx.Client
+
+    def subscriber(request):
+        received.append(request)
+        assert request.url.host == 'api.revenuecat.com'
+        assert request.url.path == '/v1/subscribers/' + identity
+        assert request.headers['authorization'] == 'Bearer sk_fixture'
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(billing.httpx, 'Client',
+                        lambda **options: real_client(transport=httpx.MockTransport(subscriber), **options))
+    verified = ctx.client.post('/api/services/refresh', json={}).json()
+    assert len(received) == 1
+    assert verified['storage']['limit_bytes'] == 2 * 1024 ** 3
+    assert [(grant['plan'], grant['store'], grant['sandbox']) for grant in verified['grants']] == [
+        ('storage_2', 'test_store', True)]
+    for platform in platforms:
+        restored = ctx.client.post('/api/services/purchase-context', json={
+            'platform': platform, 'purpose': 'restore', 'allow_test_store': True}).json()
+        assert restored['app_user_id'] == identity and restored['product_plans'] == {}
+        assert ctx.client.get('/api/services/catalog').json()['storage']['limit_bytes'] == 2 * 1024 ** 3
+    with ctx.factory() as session:
+        assert available_bytes(session, owner_id) == 2 * 1024 ** 3
+
+    ctx.actor['id'] = ctx.users[1].id
+    unlisted = ctx.client.get('/api/services/catalog').json()
+    assert unlisted['grants'] == [] and unlisted['available_platforms'] == []
+    assert unlisted['storage']['limit_bytes'] == 1024 ** 3
+    assert 'storage_2' not in [plan['id'] for plan in unlisted['catalog']['plans']]
+    assert ctx.client.post('/api/services/purchase-context', json={
+        'platform': 'web', 'allow_test_store': True}).status_code == 503
+    assert ctx.client.post('/api/services/refresh', json={}).status_code == 503
+
+    ctx.actor['id'] = owner_id
+    monkeypatch.setattr(core.settings, 'environment', 'production')
+    production = ctx.client.get('/api/services/catalog').json()
+    assert production['checkout_environment'] is None and production['grants'] == []
+    assert production['storage']['limit_bytes'] == 1024 ** 3
+    assert ctx.client.post('/api/services/purchase-context', json={
+        'platform': 'android', 'allow_test_store': True}).status_code == 503
+
+
+def test_test_store_receipts_require_exact_product_account_store_and_sandbox(ctx, monkeypatch):
+    owner_id = ctx.users[0].id
+    configure_test_store(monkeypatch, owner_id)
+    identity = 'ziipa_sandbox_fixture'
+    for product, store, sandbox, original, owner in (
+        (TEST_STORE_SKU, 'test_store', False, identity, owner_id),
+        (TEST_STORE_SKU, 'app_store', True, identity, owner_id),
+        (TEST_STORE_SKU, 'test_store', True, 'anonymous', owner_id),
+        (TEST_STORE_SKU, 'test_store', True, identity, ctx.users[1].id),
+        ('other_test_product', 'test_store', True, identity, owner_id),
+    ):
+        snapshot = provider_value(product, store=store, is_sandbox=sandbox)
+        snapshot['subscriber']['original_app_user_id'] = original
+        assert billing.verified_snapshot(snapshot, external_id=identity, owner_id=owner) == {'grants': []}
+
+    same = provider_value(TEST_STORE_SKU, store='test_store', is_sandbox=True)
+    same['subscriber']['original_app_user_id'] = identity
+    for field, value in (
+        ('allow_sandbox', False), ('test_store_user_ids', set()),
+        ('webhook_authorization', ''), ('test_store_public_key', 'rcb_fixture'),
+        ('revenuecat_secret', 'test_fixture'), ('product_plans', {TEST_STORE_SKU: 'storage_10'}),
+    ):
+        with monkeypatch.context() as disabled:
+            disabled.setattr(billing.config, field, value)
+            assert billing.verified_snapshot(same, external_id=identity, owner_id=owner_id) == {'grants': []}
+            assert ctx.client.post('/api/services/purchase-context', json={
+                'platform': 'web', 'allow_test_store': True}).status_code == 503
+
+
+def test_test_store_checks_actual_capacity_and_never_falls_back_to_live_checkout(ctx, monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    production_plans = billing.config.product_plans
+    configure_test_store(monkeypatch, ctx.users[0].id)
+    monkeypatch.setattr(billing.config, 'product_plans', production_plans)
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 1024 ** 3)
+    assert ctx.client.get('/api/services/catalog').json()['available_platforms'] == []
+    assert ctx.client.post('/api/services/purchase-context', json={
+        'platform': 'ios', 'allow_test_store': True}).status_code == 503
+
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 50 * 1024 ** 3)
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).status_code == 503
+    monkeypatch.setattr(core.settings, 'environment', 'production')
+    assert ctx.client.get('/api/services/catalog').json()['checkout_environment'] == 'store'
+    assert ctx.client.post('/api/services/purchase-context', json={
+        'platform': 'ios', 'allow_test_store': True}).status_code == 503
+    regular = ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).json()
+    assert regular['checkout_environment'] == 'store' and regular['public_key'] == 'appl_fixture'
+    assert regular['product_plans'] == {'ios_storage_10': 'storage_10'}
+    assert billing.verified_snapshot(provider_value('ios_storage_10'))['grants'][0]['plan'] == 'storage_10'
+
+
+def test_provider_store_must_match_reviewed_platform_and_original_ziipa_account(ctx, monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    assert billing.verified_snapshot(provider_value('ios_storage_10', store='play_store')) == {'grants': []}
+    assert billing.verified_snapshot(provider_value('web_storage_50', store='rc_billing'))['grants'][0]['plan'] == 'storage_50'
+    assert billing.verified_snapshot(provider_value('legacy_storage_10'))['grants'][0]['plan'] == 'storage_10'
+    snapshot = provider_value('ios_storage_10')
+    snapshot['subscriber']['original_app_user_id'] = 'ziipa_other'
+    assert billing.verified_snapshot(snapshot, external_id='ziipa_self')['grants'] == []
+
+
+@pytest.mark.parametrize(('subscription_plan', 'entitlement_plan', 'granted'), [
+    ('monthly', 'monthly', True), ('monthly', None, True), ('yearly', 'monthly', False),
+    (None, 'monthly', False), ('yearly', 'yearly', False),
+])
+def test_google_base_plan_is_bound_to_the_exact_configured_sku(
+    ctx, monkeypatch, subscription_plan, entitlement_plan, granted,
+):
+    configure_storage_purchases(monkeypatch)
+    snapshot = provider_value('android_storage_10', store='play_store',
+                              product_plan_identifier=subscription_plan)
+    snapshot['subscriber']['entitlements']['creator']['product_plan_identifier'] = entitlement_plan
+    grants = billing.verified_snapshot(snapshot)['grants']
+    assert [grant['product'] for grant in grants] == (['android_storage_10:monthly'] if granted else [])
+
+
+@pytest.mark.parametrize('provider_outcome', ['renewed', 'refunded', 'unavailable'])
+def test_storage_admission_refreshes_expired_entitlements_before_locking(ctx, monkeypatch, provider_outcome):
+    configure_storage_purchases(monkeypatch)
+    owner = ctx.users[0].id
+    now = datetime.now(timezone.utc)
+    with ctx.factory() as session:
+        row = billing.account(session, owner)
+        row.snapshot = billing.verified_snapshot(provider_value('ios_storage_10', now - timedelta(days=1, minutes=2)),
+                                                 now - timedelta(minutes=3))
+        row.verified_at = now - timedelta(minutes=3)
+        session.commit()
+        provider_id = row.external_id
+    calls = []
+    original_lock = media_quota.lock_admission
+
+    def fetch(external_id, *, owner_id):
+        calls.append('fetch')
+        assert external_id == provider_id
+        if provider_outcome == 'unavailable':
+            raise HTTPException(503)
+        changed = {'refunded_at': now.isoformat()} if provider_outcome == 'refunded' else {}
+        return billing.verified_snapshot(provider_value('ios_storage_10', now, **changed))
+
+    def lock(*args, **kwargs):
+        calls.append('lock')
+        return original_lock(*args, **kwargs)
+
+    monkeypatch.setattr(billing, 'fetch_snapshot', fetch)
+    monkeypatch.setattr(media_quota, 'lock_admission', lock)
+    with ctx.factory() as session:
+        media_quota.lock_storage_admission(session, owner)
+        expected = (10 if provider_outcome == 'renewed' else 1) * 1024 ** 3
+        assert available_bytes(session, owner) == expected
+        session.commit()
+    assert calls == ['fetch', 'lock']
+
+
+def test_storage_refresh_does_not_overwrite_a_more_recent_webhook(ctx, monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    owner = ctx.users[0].id
+    now = datetime.now(timezone.utc)
+    grant = billing.verified_snapshot(provider_value('ios_storage_10', now))
+    with ctx.factory() as session:
+        row = billing.account(session, owner)
+        row.snapshot = grant
+        row.verified_at = now - timedelta(minutes=16)
+        session.commit()
+        monkeypatch.setattr(billing, 'fetch_snapshot', lambda _, **kwargs: grant)
+        prepared = billing.prepare_storage_refresh(session, owner)
+        assert prepared is not None
+        row.snapshot = {'grants': []}
+        row.verified_at = now
+        session.commit()
+        billing.apply_storage_refresh(session, owner, prepared)
+        assert session.get(billing.BillingAccount, owner).snapshot == {'grants': []}
 
 
 def test_webhook_auth_and_replay_use_latest_provider_truth_not_event_claims(ctx, monkeypatch):
@@ -257,10 +557,32 @@ def test_webhook_auth_and_replay_use_latest_provider_truth_not_event_claims(ctx,
         row = billing.account(session, ctx.users[0].id); session.commit(); identity = row.external_id
     body = {'event': {'app_user_id': identity, 'type': 'INITIAL_PURCHASE', 'entitlement_ids': ['studio']}}
     assert ctx.client.post('/api/services/webhooks/revenuecat', json=body).status_code == 401
-    monkeypatch.setattr(billing, 'fetch_snapshot', lambda _: {'grants': []})
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda _, **kwargs: {'grants': []})
     headers = {'Authorization': 'Bearer ' + 'x' * 40}
     for _ in range(2): assert ctx.client.post('/api/services/webhooks/revenuecat', json=body, headers=headers).status_code == 200
     assert ctx.client.get('/api/services/catalog').json()['grants'] == []
+
+
+def test_webhook_can_reconcile_an_original_ziipa_identity_from_aliases(ctx, monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    with ctx.factory() as session:
+        row = billing.account(session, ctx.users[0].id)
+        session.commit()
+        identity = row.external_id
+    seen = []
+
+    def fetch(external_id, *, owner_id):
+        seen.append(external_id)
+        return billing.verified_snapshot(provider_value('ios_storage_10'))
+
+    monkeypatch.setattr(billing, 'fetch_snapshot', fetch)
+    aliases = [identity, *(f'$RCAnonymousID:previous-{index}' for index in range(25))]
+    event = {'event': {'app_user_id': '$RCAnonymousID:linked', 'aliases': aliases,
+                       'type': 'RENEWAL', 'entitlement_ids': ['studio']}}
+    headers = {'Authorization': billing.config.webhook_authorization}
+    assert ctx.client.post('/api/services/webhooks/revenuecat', json=event, headers=headers).status_code == 200
+    assert seen == [identity]
+    assert ctx.client.get('/api/services/catalog').json()['grants'][0]['plan'] == 'storage_10'
 
 
 def test_store_export_and_delete_remove_public_photos_and_purchase_mapping(ctx):

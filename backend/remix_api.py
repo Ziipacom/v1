@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import User, current_user, db, guard
 from creator import CreatorItem, CreatorMedia, ItemInput, serialize_item
-from media_quota import lock_admission, require_capacity
+from media_quota import lock_admission, lock_storage_admission, require_capacity
 from render_services import MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, RenderJob, notify_worker, readiness, snapshot_hash
 import remix_services as remix
 
@@ -91,7 +91,7 @@ def set_policy(item_id: uuid.UUID, data: PolicyInput, user: User = Depends(curre
 @router.post('/items/{item_id}/projects', dependencies=[Depends(guard)])
 def create_project(item_id: uuid.UUID, data: ProjectInput, user: User = Depends(current_user), session: Session = Depends(db)):
     from admin_services import require_mutations_open
-    lock_admission(session, user.id)
+    lock_storage_admission(session, user.id)
     require_mutations_open(session, user)
     request_hash = snapshot_hash({'parent_id': str(item_id), **data.model_dump(mode='json')})
     existing = session.scalar(select(remix.RemixProject).where(remix.RemixProject.owner_id == user.id,

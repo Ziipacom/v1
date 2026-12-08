@@ -1,6 +1,6 @@
 import type { Session } from "./types";
 import { validateOrigin, portalMode, authorizationHeaders } from "./config";
-import { compactStudioEntry } from "./desktop-navigation";
+import { portalSignInPath } from "./desktop-navigation";
 import { apiFailureMessage } from "./api-feedback";
 import {
   ApiRequestError,
@@ -33,7 +33,7 @@ export async function readSession() {
       };
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        await clearSession(compactStudioEntry(window.location.search) === "Publishing");
+        await clearSession(true);
         return null;
       }
       throw error;
@@ -44,11 +44,11 @@ export async function readSession() {
 export async function writeSession(session: Session) {
   saved = session;
 }
-export async function clearSession(resumePublishing = false) {
+export async function clearSession(resumeView = false) {
   saved = null;
   if (portalMode) {
     if (window.parent === window)
-      window.location.replace(resumePublishing ? "/portal?next=publishing" : "/portal");
+      window.location.replace(resumeView ? portalSignInPath(window.location.search) : "/portal");
     else
       window.parent.postMessage(
         { source: "ziipa-studio", type: "signed-out" },
