@@ -255,5 +255,5 @@ def export_account(user: User = Depends(current_user), session: Session = Depend
         'ziipa_follows': __import__('profile_follows').export_follows(session, user.id),
         'store': __import__('marketplace').export_store(session, user.id),
         'services': __import__('commerce_billing').export_billing(session, user.id),
-        'comments': [{'id': r.id, 'item_id': r.item_id, 'body': r.body, 'created_at': r.created_at.isoformat()} for r in session.scalars(select(CreatorComment).where(CreatorComment.owner_id == user.id))],
+        'comments': [{'id': r.id, 'item_id': r.item_id, 'body': r.body, 'parent_id': r.parent_id, 'created_at': r.created_at.isoformat()} for r in session.scalars(select(CreatorComment).where(CreatorComment.owner_id == user.id))],
     }

@@ -316,6 +316,153 @@ def test_checkout_accepts_only_platform_storage_products_with_provisioned_capaci
         'platform': 'ios', 'purpose': 'restore'}).json()['product_plans'] == {}
 
 
+def configure_live_storage_two(monkeypatch):
+    configure_storage_purchases(monkeypatch)
+    products = {
+        'ios_storage_2_live': 'ios',
+        'android_storage_2_live:monthly': 'android',
+        'web_storage_2_live': 'web',
+    }
+    monkeypatch.setattr(billing.config, 'product_plans', {
+        **billing.config.product_plans, **{product: 'storage_2' for product in products},
+    })
+    monkeypatch.setattr(billing.config, 'product_platforms', {
+        **billing.config.product_platforms, **products,
+    })
+    monkeypatch.setattr(media_quota.config, 'project_max_bytes', 6 * 1024 ** 3)
+    return products
+
+
+def test_live_two_gib_checkout_lists_exact_platform_plan_and_shares_verified_storage(ctx, monkeypatch):
+    products = configure_live_storage_two(monkeypatch)
+    expected = {platform: ['storage_2'] for platform in billing.PLATFORMS}
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['purchase_plan_ids'] == expected
+    assert catalog['checkout_environment'] == 'store'
+    assert any(plan['id'] == 'storage_2' for plan in catalog['catalog']['plans'])
+    identities = []
+    for product, platform in products.items():
+        response = ctx.client.post('/api/services/purchase-context', json={'platform': platform})
+        assert response.status_code == 200
+        context = response.json()
+        assert context['product_plans'] == {product: 'storage_2'}
+        assert context['checkout_environment'] == 'store'
+        identities.append(context['app_user_id'])
+    assert len(set(identities)) == 1
+    payload = provider_value('ios_storage_2_live')
+    payload['subscriber']['original_app_user_id'] = identities[0]
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda external_id, **kwargs:
+                        billing.verified_snapshot(payload, external_id=external_id, **kwargs))
+    refreshed = ctx.client.post('/api/services/refresh', json={}).json()
+    assert refreshed['purchase_plan_ids'] == expected
+    assert refreshed['storage']['limit_bytes'] == 2 * 1024 ** 3
+    assert [(g['plan'], g['sandbox']) for g in refreshed['grants']] == [('storage_2', False)]
+    with ctx.factory() as session:
+        assert available_bytes(session, ctx.users[0].id) == 2 * 1024 ** 3
+    ctx.actor['id'] = ctx.users[1].id
+    assert ctx.client.get('/api/services/catalog').json()['grants'] == []
+
+
+@pytest.mark.parametrize('gate', ['enabled', 'storage_upgrades_enabled', 'revenuecat_secret',
+                                'webhook_authorization', 'ios_public_key', 'platform_review',
+                                'project_capacity', 'free_already_two'])
+def test_live_two_gib_needs_existing_checkout_and_capacity_gates(ctx, monkeypatch, gate):
+    configure_live_storage_two(monkeypatch)
+    if gate == 'platform_review':
+        monkeypatch.setattr(billing.config, 'product_platforms', {})
+    elif gate == 'project_capacity':
+        monkeypatch.setattr(media_quota.config, 'project_max_bytes', 1024 ** 3)
+    elif gate == 'free_already_two':
+        monkeypatch.setattr(media_quota.config, 'owner_max_bytes', 2 * 1024 ** 3)
+    else:
+        monkeypatch.setattr(billing.config, gate, False if gate in ('enabled', 'storage_upgrades_enabled') else '')
+    assert ctx.client.get('/api/services/catalog').json()['purchase_plan_ids']['ios'] == []
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).status_code == 503
+
+
+@pytest.mark.parametrize('product', [billing.STOREKIT_SANDBOX_PRODUCT, billing.TEST_STORE_PRODUCT,
+                                   'configured_test_store', 'configured_apple_sandbox'])
+def test_live_two_gib_never_repurposes_reserved_sandbox_skus(ctx, monkeypatch, product):
+    configure_live_storage_two(monkeypatch)
+    monkeypatch.setattr(billing.config, 'test_store_product_id', 'configured_test_store')
+    monkeypatch.setattr(billing.config, 'storekit_sandbox_product_id', 'configured_apple_sandbox')
+    monkeypatch.setattr(billing.config, 'product_plans', {product: 'storage_2'})
+    monkeypatch.setattr(billing.config, 'product_platforms', {product: 'ios'})
+    monkeypatch.setattr(billing.config, 'allow_sandbox', True)
+    assert ctx.client.get('/api/services/catalog').json()['purchase_plan_ids'] == {
+        platform: [] for platform in billing.PLATFORMS}
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).status_code == 503
+    for sandbox in (False, True):
+        assert billing.verified_snapshot(provider_value(product, is_sandbox=sandbox)) == {'grants': []}
+
+
+@pytest.mark.parametrize('mode', ['test_store', 'storekit_sandbox'])
+def test_live_two_gib_never_grants_inside_an_enabled_sandbox(ctx, monkeypatch, mode):
+    configure_live_storage_two(monkeypatch)
+    products, platforms = billing.config.product_plans, billing.config.product_platforms
+    configure = configure_test_store if mode == 'test_store' else configure_storekit_sandbox
+    configure(monkeypatch, ctx.users[0].id)
+    monkeypatch.setattr(billing.config, 'product_plans', products)
+    monkeypatch.setattr(billing.config, 'product_platforms', platforms)
+    assert billing.verified_snapshot(provider_value('ios_storage_2_live')) == {'grants': []}
+    request = {'platform': 'ios', 'allow_' + mode: True}
+    response = ctx.client.post('/api/services/purchase-context', json=request)
+    assert response.status_code == 200
+    expected = TEST_STORE_SKU if mode == 'test_store' else STOREKIT_SKU
+    assert response.json()['product_plans'] == {expected: 'storage_2'}
+
+
+@pytest.mark.parametrize(('store', 'platform', 'sandbox', 'allowed'), [
+    ('app_store', 'ios', False, True), ('play_store', 'android', False, True),
+    ('rc_billing', 'web', False, True), ('stripe', 'web', False, True),
+    ('paddle', 'web', False, True), ('app_store', 'android', False, False),
+    ('app_store', None, False, False), ('app_store', 'ios', True, False),
+    ('test_store', 'ios', True, False),
+])
+def test_live_two_gib_receipts_require_real_store_and_reviewed_platform(ctx, monkeypatch, store, platform, sandbox, allowed):
+    configure_live_storage_two(monkeypatch)
+    monkeypatch.setattr(billing.config, 'allow_sandbox', True)
+    monkeypatch.setattr(billing.config, 'product_platforms', {'ios_storage_2_live': platform} if platform else {})
+    grants = billing.verified_snapshot(provider_value('ios_storage_2_live', store=store, is_sandbox=sandbox))['grants']
+    assert bool(grants) is allowed
+
+
+@pytest.mark.parametrize('change', [{'refunded_at': '2026-01-01T00:00:00Z'},
+                                   {'expires_date': '2000-01-01T00:00:00Z'}])
+def test_live_two_gib_refund_or_expiry_revokes_quota_without_deleting_media(ctx, monkeypatch, change):
+    configure_live_storage_two(monkeypatch)
+    item = image(ctx)
+    identity = ctx.client.post('/api/services/purchase-context', json={'platform': 'ios'}).json()['app_user_id']
+    payload = provider_value('ios_storage_2_live')
+    payload['subscriber']['original_app_user_id'] = identity
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda external_id, **kwargs:
+                        billing.verified_snapshot(payload, external_id=external_id, **kwargs))
+    assert ctx.client.post('/api/services/refresh', json={}).json()['storage']['limit_bytes'] == 2 * 1024 ** 3
+    payload['subscriber']['subscriptions']['ios_storage_2_live'].update(change)
+    response = ctx.client.post('/api/services/webhooks/revenuecat',
+        json={'event': {'type': 'CANCELLATION', 'app_user_id': identity}},
+        headers={'Authorization': billing.config.webhook_authorization})
+    assert response.status_code == 200
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['grants'] == [] and catalog['storage']['limit_bytes'] == 1024 ** 3
+    with ctx.factory() as session:
+        assert session.get(creator.CreatorMedia, item) is not None
+
+
+def test_purchase_plan_ids_are_scoped_to_sandbox_tester_and_identity(ctx, monkeypatch):
+    configure_storekit_sandbox(monkeypatch, ctx.users[0].id)
+    expected = {'ios': ['storage_2'], 'android': [], 'web': []}
+    assert ctx.client.get('/api/services/catalog').json()['purchase_plan_ids'] == expected
+    ctx.actor['id'] = ctx.users[1].id
+    empty = {platform: [] for platform in billing.PLATFORMS}
+    assert ctx.client.get('/api/services/catalog').json()['purchase_plan_ids'] == empty
+    with ctx.factory() as session:
+        session.add(billing.BillingAccount(owner_id=ctx.users[0].id, external_id='ziipa_wrong_environment'))
+        session.commit()
+    ctx.actor['id'] = ctx.users[0].id
+    assert ctx.client.get('/api/services/catalog').json()['purchase_plan_ids'] == empty
+
+
 @pytest.mark.parametrize('platform', ['linux', 123, [], {}, None])
 def test_wrong_purchase_platform_has_a_validation_error(ctx, platform):
     assert ctx.client.post('/api/services/purchase-context', json={'platform': platform}).status_code == 422

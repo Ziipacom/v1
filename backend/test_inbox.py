@@ -115,13 +115,14 @@ def test_conversation_receipts_are_only_visible_to_participants(ctx):
     send_result = send(ctx, ctx.bob, 'Hello, Bob.')
     assert send_result.status_code == 201
     first = send_result.json()
-    assert set(first) == {'id', 'sender_id', 'body', 'created_at'}
+    assert set(first) == {'id', 'sender_id', 'body', 'created_at', 'reply_to_id', 'reply', 'read_at'}
     assert first['sender_id'] == ctx.alice.id
     assert first['body'] == 'Hello, Bob.'
     assert datetime.fromisoformat(first['created_at']).utcoffset() == timedelta(0)
     assert 'no-store' in send_result.headers['cache-control']
     assert ctx.client.get('/api/inbox/conversations').json() == [{
         'person': {'id': ctx.bob.id, 'name': ctx.bob.name}, 'last_message': first,
+        'unread_count': 0,
     }]
 
     as_actor(ctx, ctx.bob)
@@ -156,6 +157,59 @@ def test_message_request_id_retry_is_bound_to_sender_recipient_and_body(ctx):
     assert [(row.sender_id, row.recipient_id, row.body) for row in rows] == [
         (ctx.alice.id, ctx.bob.id, 'First message'), (ctx.bob.id, ctx.alice.id, 'Different sender'),
     ]
+
+
+def test_quoted_reply_is_bound_to_thread_and_idempotent_payload(ctx):
+    first = send(ctx, ctx.bob, 'Original ' + 'x' * 300).json()
+    foreign = send(ctx, ctx.carol, 'Other conversation').json()
+    as_actor(ctx, ctx.bob)
+    payload = {'body': 'My reply 👍', 'request_id': str(uuid4()), 'reply_to_id': first['id']}
+    route = conversation_url(ctx.alice)
+    created = ctx.client.post(route, json=payload)
+    assert created.status_code == 201
+    receipt = created.json()
+    assert receipt['reply'] == {'id': first['id'], 'sender_id': ctx.alice.id, 'body': first['body'][:240]}
+    assert ctx.client.post(route, json=payload).json() == receipt
+    assert ctx.client.post(route, json={**payload, 'reply_to_id': None}).status_code == 409
+    assert ctx.client.post(route, json={**payload, 'request_id': str(uuid4()), 'reply_to_id': foreign['id']}).status_code == 404
+    assert ctx.client.post(route, json={**payload, 'request_id': str(uuid4()), 'reply_to_id': 99999}).status_code == 404
+    assert ctx.client.get(route).json()['messages'][-1]['reply'] == receipt['reply']
+    assert inbox.export_inbox_data(ctx.session, ctx.bob.id)['messages'][-1]['reply'] == receipt['reply']
+
+
+def test_only_recipient_can_mark_scoped_messages_read_and_retries_preserve_time(ctx):
+    first = send(ctx, ctx.bob, 'First').json()
+    second = send(ctx, ctx.bob, 'Second').json()
+    unrelated = send(ctx, ctx.carol, 'Unrelated').json()
+    route = conversation_url(ctx.bob)
+    assert ctx.client.post(route + '/read', json={'through_id': second['id']}).json()['updated'] == 0
+    assert ctx.client.get(route).json()['messages'][0]['read_at'] is None
+    as_actor(ctx, ctx.bob)
+    assert ctx.client.get('/api/inbox/conversations').json()[0]['unread_count'] == 2
+    route = conversation_url(ctx.alice)
+    assert ctx.client.post(route + '/read', json={'through_id': unrelated['id']}).status_code == 404
+    assert ctx.client.post(route + '/read', json={'through_id': 999999}).status_code == 404
+    assert ctx.client.post(route + '/read', json={'through_id': first['id']}).json()['updated'] == 1
+    read = ctx.client.get(route).json()['messages'][0]['read_at']
+    assert datetime.fromisoformat(read).utcoffset() == timedelta(0)
+    assert ctx.client.get('/api/inbox/conversations').json()[0]['unread_count'] == 1
+    assert ctx.client.post(route + '/read', json={'through_id': first['id']}).json()['updated'] == 0
+    assert ctx.client.get(route).json()['messages'][0]['read_at'] == read
+    as_actor(ctx, ctx.alice)
+    assert ctx.client.get(conversation_url(ctx.bob)).json()['messages'][0]['read_at'] == read
+    as_actor(ctx, ctx.carol)
+    assert ctx.client.post(conversation_url(ctx.bob) + '/read', json={'through_id': first['id']}).status_code == 404
+
+
+def test_block_prevents_read_receipts_and_reply_access(ctx):
+    first = send(ctx, ctx.bob, 'Before blocking').json()
+    ctx.session.add(CreatorPreferences(owner_id=ctx.alice.id, data={'blocked_user_ids': [ctx.bob.id]}))
+    ctx.session.commit()
+    as_actor(ctx, ctx.bob)
+    route = conversation_url(ctx.alice)
+    assert ctx.client.post(route + '/read', json={'through_id': first['id']}).status_code == 404
+    assert ctx.client.post(route, json={'body': 'Reply', 'request_id': str(uuid4()), 'reply_to_id': first['id']}).status_code == 404
+    assert ctx.session.get(inbox.InboxMessage, first['id']).read_at is None
 
 
 @pytest.mark.parametrize('body', ['', '   ', 'x' * 2001, 'line\0with-nul', '\x1bcontrol', 42])
@@ -302,3 +356,30 @@ def test_account_export_and_deletion_are_scoped_to_participant(ctx):
     assert inbox.export_inbox_data(ctx.session, ctx.bob.id) == {
         'messages': [{**unrelated, 'recipient_id': ctx.carol.id}], 'feedback': [],
     }
+
+
+def test_additive_reply_migration_preserves_existing_messages_and_is_repeatable():
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect, text
+    path = Path(__file__).parent / 'migrations/versions/20261210_0023_inbox_replies.py'
+    spec = importlib.util.spec_from_file_location('inbox_reply_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.down_revision == '20261210_0022'
+    engine = create_engine('sqlite://')
+    try:
+        with engine.begin() as connection:
+            connection.execute(text('CREATE TABLE inbox_messages (id INTEGER PRIMARY KEY, sender_id INTEGER, recipient_id INTEGER, body TEXT)'))
+            connection.execute(text("INSERT INTO inbox_messages VALUES (1, 1, 2, 'Existing private message')"))
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+                migration.upgrade()
+            assert connection.execute(text('SELECT body, reply_to_id, read_at FROM inbox_messages')).one() == ('Existing private message', None, None)
+            columns = {column['name']: column for column in inspect(connection).get_columns('inbox_messages')}
+            assert columns['reply_to_id']['nullable'] and columns['read_at']['nullable']
+            assert any(index['name'] == 'ix_inbox_messages_recipient_read_sender' for index in inspect(connection).get_indexes('inbox_messages'))
+    finally:
+        engine.dispose()

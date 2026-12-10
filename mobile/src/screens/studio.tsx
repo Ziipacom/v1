@@ -25,6 +25,7 @@ import {
   Pencil,
   Plus,
   SquarePlus,
+  Store,
   Wallet,
 } from "lucide-react-native";
 import {
@@ -530,9 +531,9 @@ export function StudioScreen({
             action: () => navigation.navigate("Utility", { kind: "promote" }),
           },
           {
-            label: "Wallet",
-            Icon: Wallet,
-            action: () => navigation.navigate("Utility", { kind: "wallet" }),
+            label: "Store",
+            Icon: Store,
+            action: () => navigation.navigate("Store", { tab: "browse" }),
           },
         ].map(({ label, Icon, active, action }) => (
           <Pressable

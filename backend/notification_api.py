@@ -26,6 +26,18 @@ def notify():
     notify_workflows()
 
 
+@router.get('/comment-activity')
+def comment_activity(user: User = Depends(current_user), session: Session = Depends(db)):
+    from comment_services import list_activity
+    return list_activity(session, user)
+
+
+@router.post('/comment-activity/{activity_id}/opened', dependencies=[Depends(guard)])
+def open_comment_activity(activity_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
+    from comment_services import open_activity
+    return open_activity(session, str(activity_id), user)
+
+
 @router.get('/config')
 def get_config():
     from notification_worker import provider_readiness

@@ -586,3 +586,34 @@ test("web Test Store loads only sandbox storage and handles genuine SDK outcomes
   assert.deepEqual(configuredKeys, ["test_example"]);
   assert.equal(getCheckoutCount(), 3);
 });
+
+test("native real store accepts a separately mapped monthly 2 GiB SKU and rejects reserved sandbox SKUs", async () => {
+  const { adapter } = native();
+  const [option, ...others] = await adapter.serviceOptions({
+    ...context,
+    product_plans: { "storage:monthly": "storage_2" },
+  });
+  assert.equal(option.plan, "storage_2");
+  assert.equal(option.price, "€2");
+  assert.deepEqual(others, []);
+  assert.deepEqual(
+    await adapter.serviceOptions({
+      ...context,
+      product_plans: { [helpers.storeKitSandboxProduct]: "storage_2" },
+    }),
+    [],
+  );
+});
+
+test("web real store accepts mapped monthly 2 GiB only at the SDK localized price", async () => {
+  const { adapter, setPurchaseError } = web();
+  const [option, ...others] = await adapter.serviceOptions({
+    ...webContext,
+    product_plans: { "storage:monthly": "storage_2" },
+  });
+  assert.equal(option.plan, "storage_2");
+  assert.equal(option.price, "€2");
+  assert.deepEqual(others, []);
+  setPurchaseError(null);
+  assert.equal(await option.purchase(), "submitted");
+});

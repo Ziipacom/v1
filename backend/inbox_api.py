@@ -29,6 +29,7 @@ class InboxMessage(Base):
         Index('ix_inbox_messages_sender_recipient_id', 'sender_id', 'recipient_id', 'id'),
         Index('ix_inbox_messages_recipient_sender_id', 'recipient_id', 'sender_id', 'id'),
         Index('ix_inbox_messages_sender_created', 'sender_id', 'created_at'),
+        Index('ix_inbox_messages_recipient_read_sender', 'recipient_id', 'read_at', 'sender_id'),
         {'sqlite_autoincrement': True},
     )
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -37,6 +38,10 @@ class InboxMessage(Base):
     request_id: Mapped[str] = mapped_column(String(36))
     body: Mapped[str] = mapped_column(String(2000))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Same-thread reference checked on write and read; deletion removes both
+    # participants' thread without retaining a separate quoted-body snapshot.
+    reply_to_id: Mapped[int | None] = mapped_column(nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 PositiveId = Annotated[int, Path(ge=1, le=2147483647)]
@@ -54,16 +59,39 @@ class MessageText(BaseModel):
 
 class MessageInput(MessageText):
     request_id: uuid.UUID
+    reply_to_id: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+
+
+class ReadInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    through_id: int = Field(strict=True, ge=1, le=2147483647)
 
 
 def person_receipt(person):
     return {'id': person.id, 'name': person.name}
 
 
-def message_receipt(message):
+def stamp(value):
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat() if value else None
+
+
+def quoted_messages(session, messages):
+    ids = list({row.reply_to_id for row in messages if row.reply_to_id is not None})
+    quotes = {}
+    for start in range(0, len(ids), 500):
+        quotes.update({row.id: row for row in session.scalars(select(InboxMessage).where(InboxMessage.id.in_(ids[start:start + 500])))})
+    return quotes
+
+
+def message_receipt(message, quotes=None):
     created = message.created_at
+    source = (quotes or {}).get(message.reply_to_id)
+    quote = None
+    if source and {source.sender_id, source.recipient_id} == {message.sender_id, message.recipient_id}:
+        quote = {'id': source.id, 'sender_id': source.sender_id, 'body': source.body[:240]}
     return {'id': message.id, 'sender_id': message.sender_id, 'body': message.body,
-            'created_at': (created if created.tzinfo else created.replace(tzinfo=timezone.utc)).isoformat()}
+            'created_at': stamp(created), 'reply_to_id': message.reply_to_id,
+            'reply': quote, 'read_at': stamp(message.read_at)}
 
 
 def involving(user_id):
@@ -130,20 +158,25 @@ def conversations(response: Response, user: User = Depends(current_user), sessio
     latest = (select(peer_id.label('peer_id'), func.max(InboxMessage.id).label('message_id'))
               .where(involving(user.id)).group_by(peer_id).subquery())
     mine = creator.prefs_for(session, user)
-    rows = session.execute(select(InboxMessage, User, creator.CreatorPreferences)
+    rows = list(session.execute(select(InboxMessage, User, creator.CreatorPreferences)
         .join(latest, latest.c.message_id == InboxMessage.id)
         .join(User, User.id == latest.c.peer_id)
         .outerjoin(AdminUserState, AdminUserState.user_id == User.id)
         .outerjoin(creator.CreatorPreferences, creator.CreatorPreferences.owner_id == User.id)
         .where(or_(AdminUserState.user_id.is_(None), AdminUserState.status == 'active'),
                User.id.not_in(mine['blocked_user_ids']), User.name.not_in(mine['blocked_creators']))
-        .order_by(InboxMessage.id.desc()).limit(200))
+        .order_by(InboxMessage.id.desc()).limit(200)))
+    unread = dict(session.execute(select(InboxMessage.sender_id, func.count())
+        .where(InboxMessage.recipient_id == user.id, InboxMessage.read_at.is_(None))
+        .group_by(InboxMessage.sender_id)).all())
+    quotes = quoted_messages(session, [row[0] for row in rows])
     output = []
     for message, peer, preferences in rows:
         theirs = creator.PreferencesInput(**preferences.data) if preferences else creator.PreferencesInput()
         if user.id in theirs.blocked_user_ids or user.name in theirs.blocked_creators:
             continue
-        output.append({'person': person_receipt(peer), 'last_message': message_receipt(message)})
+        output.append({'person': person_receipt(peer), 'last_message': message_receipt(message, quotes),
+                       'unread_count': unread.get(peer.id, 0)})
     return output
 
 
@@ -158,7 +191,8 @@ def conversation(peer_id: PositiveId, response: Response,
         statement = statement.where(InboxMessage.id < before)
     rows = list(session.scalars(statement.order_by(InboxMessage.id.desc()).limit(PAGE_SIZE + 1)))
     page = rows[:PAGE_SIZE]
-    return {'person': person_receipt(peer), 'messages': [message_receipt(row) for row in reversed(page)],
+    quotes = quoted_messages(session, page)
+    return {'person': person_receipt(peer), 'messages': [message_receipt(row, quotes) for row in reversed(page)],
             'next_before': page[-1].id if len(rows) > PAGE_SIZE else None}
 
 
@@ -173,22 +207,44 @@ def send_message(peer_id: PositiveId, data: MessageInput, response: Response,
     existing = session.scalar(select(InboxMessage)
                               .where(InboxMessage.sender_id == user.id, InboxMessage.request_id == request_id))
     if existing is not None:
-        if existing.recipient_id != peer_id or existing.body != data.body:
+        if (existing.recipient_id != peer_id or existing.body != data.body
+                or existing.reply_to_id != data.reply_to_id):
             raise HTTPException(409, 'That message was already submitted with different details.')
         response.status_code = 200
-        return message_receipt(existing)
+        return message_receipt(existing, quoted_messages(session, [existing]))
+    if data.reply_to_id is not None and not session.scalar(select(InboxMessage.id).where(
+            InboxMessage.id == data.reply_to_id, between(user.id, peer_id))):
+        raise HTTPException(404, 'The message you are replying to is unavailable.')
     now = datetime.now(timezone.utc)
     sent = session.scalar(select(func.count()).select_from(InboxMessage)
                          .where(InboxMessage.sender_id == user.id, InboxMessage.created_at >= now - timedelta(days=1)))
     if sent >= DAILY_SEND_LIMIT:
         raise HTTPException(429, 'You reached today’s message limit. Try again later.')
     row = InboxMessage(sender_id=user.id, recipient_id=peer_id, request_id=request_id,
-                       body=data.body, created_at=now)
+                       body=data.body, created_at=now, reply_to_id=data.reply_to_id)
     session.add(row)
     session.flush()
-    receipt = message_receipt(row)
+    receipt = message_receipt(row, quoted_messages(session, [row]))
     session.commit()
     return receipt
+
+
+@router.post('/conversations/{peer_id}/read', dependencies=[Depends(guard)])
+def mark_read(peer_id: PositiveId, data: ReadInput, response: Response,
+              user: User = Depends(current_user), session: Session = Depends(db)):
+    response.headers.update(NO_STORE)
+    lock_participants(session, user.id, peer_id)
+    enforce_account_active(session, user)
+    conversation_peer(session, user, peer_id)
+    if not session.scalar(select(InboxMessage.id).where(
+            InboxMessage.id == data.through_id, between(user.id, peer_id))):
+        raise HTTPException(404, 'Message not found.')
+    result = session.execute(update(InboxMessage).where(
+        InboxMessage.sender_id == peer_id, InboxMessage.recipient_id == user.id,
+        InboxMessage.id <= data.through_id, InboxMessage.read_at.is_(None),
+    ).values(read_at=datetime.now(timezone.utc)))
+    session.commit()
+    return {'through_id': data.through_id, 'updated': result.rowcount}
 
 
 @router.post('/messages/{message_id}/report', dependencies=[Depends(guard)])
@@ -212,9 +268,10 @@ def report_message(message_id: PositiveId, data: MessageText, response: Response
 
 def export_inbox_data(session, owner_id):
     from inbox_feedback import export_feedback
+    messages = list(session.scalars(select(InboxMessage).where(involving(owner_id)).order_by(InboxMessage.id)))
+    quotes = quoted_messages(session, messages)
     return {
-        'messages': [message_receipt(row) | {'recipient_id': row.recipient_id}
-                     for row in session.scalars(select(InboxMessage).where(involving(owner_id)).order_by(InboxMessage.id))],
+        'messages': [message_receipt(row, quotes) | {'recipient_id': row.recipient_id} for row in messages],
         'feedback': export_feedback(session, owner_id),
     }
 

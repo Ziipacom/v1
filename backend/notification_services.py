@@ -30,8 +30,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app import Base, User, cache
 
-Category = Literal['calendar', 'recordings', 'campaigns']
-CATEGORIES = ('calendar', 'recordings', 'campaigns')
+Category = Literal['calendar', 'recordings', 'campaigns', 'comments']
+CATEGORIES = ('calendar', 'recordings', 'campaigns', 'comments')
 ACTIVE = ('queued', 'retry', 'sending', 'awaiting_receipt')
 MAX_DEVICES = 10
 MAX_QUEUE = 5000
@@ -39,6 +39,7 @@ MAX_OWNER_QUEUE = 200
 LEASE_SECONDS = 90
 KNOWN_WEB_ORIGINS = frozenset(('https://fcm.googleapis.com', 'https://updates.push.services.mozilla.com', 'https://web.push.apple.com'))
 MESSAGES = {
+    'comments': 'You have new activity on a creation. Open Ziipa to review it.',
     'calendar': 'A private reminder is ready. Open Ziipa to review it.',
     'recordings': 'Your private recording or clip is ready. Open Ziipa to review it.',
     'campaigns': 'A campaign finished. Open Ziipa to review its delivery receipts.',
@@ -265,7 +266,7 @@ class DeviceInput(Input):
 
 class PreferenceInput(Input):
     enabled: StrictBool = False
-    categories: list[Category] = Field(default_factory=list, max_length=3)
+    categories: list[Category] = Field(default_factory=list, max_length=4)
     consent: StrictBool = False
     revision: int = Field(ge=1, strict=True)
 
@@ -502,7 +503,8 @@ def payload(row):
 
 
 def export_notification_data(session, owner_id):
-    return {'preferences': preference_receipt(session.get(NotificationPreference, owner_id)),
+    from comment_services import list_activity
+    return {'comment_activity': list_activity(session, session.get(User, owner_id)), 'preferences': preference_receipt(session.get(NotificationPreference, owner_id)),
         'devices': [device_receipt(row) for row in session.scalars(select(PushDevice).where(PushDevice.owner_id == owner_id))],
         'deliveries': [delivery_receipt(row) for row in session.scalars(select(NotificationDelivery).where(NotificationDelivery.owner_id == owner_id).order_by(NotificationDelivery.created_at.desc()).limit(500))]}
 

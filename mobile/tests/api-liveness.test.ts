@@ -118,6 +118,7 @@ function harness(
       if (name === "./request-deadline") return deadline;
       if (name === "./api-feedback") return apiFeedback;
       if (name === "./internal-beta-policy") return internalBetaPolicy;
+      if (name === "./service-purchase-config") return { serviceStoreKitSandboxEnabled: false };
       if (name === "./config")
         return {
           portalMode: !!options.portal,

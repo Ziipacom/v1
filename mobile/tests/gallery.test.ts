@@ -324,6 +324,7 @@ function galleryUI(
     if (name === "../lib/profile-image-source") return { useProfileImageSource: () => null };
     if (name.endsWith("/reel-media")) return { ReelMedia: "ReelMedia" };
     if (name.endsWith("/photo-steps")) return { PhotoSteps: "PhotoSteps" };
+    if (name.endsWith("/conversation-sheet")) return { ConversationSheet: "ConversationSheet" };
     if (name.endsWith("/remix-panel"))
       return { RemixAttribution: "RemixAttribution", RemixPanel: "RemixPanel" };
     if (name.endsWith("/discovery-network-card"))
@@ -1577,4 +1578,22 @@ test("Gallery rotation pauses for focus, visibility, user interaction and reduce
     assert.equal(galleryRotationAllowed({ ...ready, [key]: true }), false, key);
   assert.equal(galleryRotationAllowed({ ...ready, count: 1 }), false);
   assert.equal(galleryRotationAllowed({ ...ready, count: 0 }), false);
+});
+
+
+test("notification comments open only after Watch selects its requested creation and consume the transient flag", () => {
+  const first = creation("first", "music");
+  const target = creation("target", "music");
+  const ui = galleryUI("screens/watch", { params: { itemId: first.id }, items: [first, target], runEffects: true });
+  ui.render("WatchScreen"); ui.flushEffects();
+  ui.route.params = { itemId: target.id, openComments: true };
+  ui.render("WatchScreen"); ui.flushEffects();
+  assert.equal(ui.route.params?.openComments, true, "do not open comments on the previous creation");
+  ui.render("WatchScreen"); ui.flushEffects();
+  assert.equal(ui.route.params?.openComments, undefined);
+  const panel = ui.render("WatchScreen").find((node) => node.type === "ConversationSheet")!;
+  assert.equal(panel.props.item.id, target.id);
+  assert.equal(panel.props.visible, true);
+  panel.props.onClose();
+  assert.equal(ui.render("WatchScreen").find((node) => node.type === "ConversationSheet")!.props.visible, false);
 });

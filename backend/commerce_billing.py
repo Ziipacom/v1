@@ -24,8 +24,9 @@ from app import Base, User, current_user, db, guard, settings as app_settings
 
 CATALOG = json.loads((Path(__file__).parent / 'commerce-catalog.json').read_text(encoding='utf8'))
 PLANS = {plan['id']: plan for plan in CATALOG['plans']}
-STORAGE_PLANS = frozenset({'storage_10', 'storage_50'})
+STORAGE_PLANS = frozenset({'storage_2', 'storage_10', 'storage_50'})
 TEST_STORAGE_PLAN = 'storage_2'
+TEST_STORE_PRODUCT = 'ziipa_storage_2_monthly'
 TEST_STORE = 'test_store'
 STOREKIT_SANDBOX = 'storekit_sandbox'
 STOREKIT_SANDBOX_PRODUCT = 'ziipa_storage_2_sandbox_monthly'
@@ -167,6 +168,16 @@ def can_verify(owner_id):
     return store_enabled() or test_store_eligible(owner_id)
 
 
+def live_storage_product(product, plan):
+    # The first live 2 GiB offer must use a separately reviewed SKU/platform.
+    # Never repurpose either sandbox SKU after its environment flags are cleared.
+    return plan != TEST_STORAGE_PLAN or (
+        product not in (TEST_STORE_PRODUCT, config.test_store_product_id,
+                        STOREKIT_SANDBOX_PRODUCT, config.storekit_sandbox_product_id)
+        and config.product_platforms.get(product) in PLATFORMS
+    )
+
+
 def checkout_products(platform: Platform):
     if (test_mode() or storekit_sandbox_mode()
             or not (store_enabled() and store_public_key(platform)
@@ -177,6 +188,7 @@ def checkout_products(platform: Platform):
         for product, plan in config.product_plans.items()
         if (product and product not in (config.test_store_product_id, STOREKIT_SANDBOX_PRODUCT)
             and plan in STORAGE_PLANS and config.product_platforms.get(product) == platform
+            and live_storage_product(product, plan)
             and plan_fits_capacity(plan))
     }
 
@@ -219,6 +231,11 @@ def grant_plan(product, store, sandbox, owner_id):
     if product in (config.test_store_product_id, STOREKIT_SANDBOX_PRODUCT) or not store_matches(product, store):
         return None
     plan = config.product_plans.get(product)
+    if plan == TEST_STORAGE_PLAN:
+        if (not test_mode() and not sandbox and live_storage_product(product, plan)
+                and config.product_platforms.get(product) == STORE_PLATFORM.get(store)):
+            return plan
+        return None
     if plan in PLANS and plan not in ('free', TEST_STORAGE_PLAN) and (config.allow_sandbox or not sandbox):
         return plan
     return None
@@ -272,7 +289,7 @@ def verified_snapshot(value, now=None, *, external_id=None, owner_id=None):
         store = subscription.get('store')
         sandbox = subscription.get('is_sandbox')
         plan = grant_plan(product, store, sandbox, owner_id)
-        if not plan or (plan == TEST_STORAGE_PLAN and (not external_id or original != external_id)):
+        if not plan or (plan == TEST_STORAGE_PLAN and sandbox and (not external_id or original != external_id)):
             continue
         expires = utc(entitlement.get('expires_date'))
         source_expires = utc(subscription.get('expires_date'))
@@ -377,22 +394,33 @@ def status(session, user):
     linked = row is None or billing_identity_matches_mode(row.external_id)
     storekit = linked and storekit_sandbox_eligible(user.id)
     test_store = linked and test_store_eligible(user.id)
+    purchase_plan_ids = {platform: [] for platform in PLATFORMS}
     if not linked:
         checkout, restore, checkout_environment = [], [], None
     elif storekit or test_store:
         checkout = restore = ['ios'] if storekit else list(PLATFORMS)
+        for platform in checkout:
+            purchase_plan_ids[platform] = [TEST_STORAGE_PLAN]
         checkout_environment = STOREKIT_SANDBOX if storekit else TEST_STORE
     else:
-        checkout = [platform for platform in PLATFORMS if checkout_products(platform)]
+        purchase_plan_ids = {
+            platform: sorted(set(checkout_products(platform).values())) for platform in PLATFORMS
+        }
+        checkout = [platform for platform in PLATFORMS if purchase_plan_ids[platform]]
         restore = [platform for platform in PLATFORMS if not (test_mode() or storekit_sandbox_mode())
                    and store_enabled() and store_public_key(platform)]
         checkout_environment = 'store' if checkout else None
     catalog_data = {**CATALOG, 'plans': [plan for plan in CATALOG['plans']
-                    if storekit or test_store or plan['id'] != TEST_STORAGE_PLAN]}
+                    if storekit or test_store or plan['id'] != TEST_STORAGE_PLAN
+                    or any(TEST_STORAGE_PLAN in plans for plans in purchase_plan_ids.values())
+                    or any(grant['plan'] == TEST_STORAGE_PLAN for grant in grants)]}
     return {'catalog': catalog_data, 'billing_enabled': linked and can_verify(user.id), 'grants': grants,
             'storage': {'used_bytes': usage(session, user.id), 'limit_bytes': storage_limit(session, user.id, quota.owner_max_bytes)},
-            'purchase_requirements': 'Your platform provides the checkout price.' if checkout else 'Services purchases are currently unavailable.',
+            'purchase_requirements': ('Test checkout. No charge.' if storekit or test_store else
+                                      'Review the price and renewal terms at checkout.' if checkout else
+                                      'Storage purchases are currently unavailable.'),
             'provider': 'revenuecat', 'available_platforms': checkout,
+            'purchase_plan_ids': purchase_plan_ids,
             'restore_platforms': restore,
             'checkout_environment': checkout_environment}
 

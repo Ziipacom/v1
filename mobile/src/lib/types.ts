@@ -163,13 +163,19 @@ export type Comment = {
   body: string;
   creator: string;
   creator_id: number;
+  creator_avatar_url?: string | null;
+  created_at?: string;
+  parent_id?: string | null;
+  likes_count?: number;
+  liked?: boolean;
+  replies_count?: number;
 };
 export type RootStack = {
   Welcome: undefined;
   Login: { register?: boolean } | undefined;
   Main:
     { category?: Category; query?: string; collection?: "saved" } | undefined;
-  Watch: { itemId?: string; category?: Category; creatorId?: number } | undefined;
+  Watch: { itemId?: string; category?: Category; creatorId?: number; openComments?: boolean } | undefined;
   Studio: { category?: Category; edit?: boolean } | undefined;
   CreatorStudio:
     | { tab?: "overview" | "library"; query?: string; category?: Category }

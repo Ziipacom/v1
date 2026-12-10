@@ -15,7 +15,7 @@ function compile(path: string) {
       jsx: ts.JsxEmit.ReactJSX,
     },
   }).outputText;
-  return new Function("exports", "require", code);
+  return new Function("exports", "require", "setTimeout", "clearTimeout", code);
 }
 
 const loadInbox = compile("../src/components/inbox.tsx");
@@ -38,16 +38,24 @@ const feedback = (body: string) => ({
   created_at: stamp,
 });
 
-function ui(
-  respond: (path: string, body?: any) => unknown = () => [],
-  initialAccount = 1,
-) {
+function ui(respond: (path: string, body?: any) => unknown = () => [], initialAccount = 1) {
   const exports: Record<string, any> = {},
     scope: Record<string, any> = {};
   const calls: Array<{ path: string; body: any }> = [],
     destinations: string[] = [];
   const mounted = new Map<string, Hooks>();
-  const native = new Proxy({}, { get: (_, name) => name });
+  const appListeners = new Set<(state: string) => void>();
+  const timers = new Map<number, () => void>();
+  let timerId = 0,
+    focused = true;
+  const appState = {
+    currentState: "active",
+    addEventListener: (_event: string, fn: (state: string) => void) => {
+      appListeners.add(fn);
+      return { remove: () => appListeners.delete(fn) };
+    },
+  };
+  const native = new Proxy({}, { get: (_, name) => (name === "AppState" ? appState : name) });
   let current: Hooks,
     live: Set<string>,
     effects: Array<() => void> = [],
@@ -61,8 +69,7 @@ function ui(
     useState(value: unknown) {
       const slots = current.slots,
         slot = current.index++;
-      if (!(slot in slots))
-        slots[slot] = typeof value === "function" ? value() : value;
+      if (!(slot in slots)) slots[slot] = typeof value === "function" ? value() : value;
       return [
         slots[slot],
         (next: any) => {
@@ -74,11 +81,7 @@ function ui(
       const slots = current.slots,
         slot = current.index++,
         previous = slots[slot];
-      if (
-        previous &&
-        !deps.some((value, index) => value !== previous.deps[index])
-      )
-        return;
+      if (previous && !deps.some((value, index) => value !== previous.deps[index])) return;
       const effect = { deps, clean: undefined as void | (() => void) };
       slots[slot] = effect;
       effects.push(() => {
@@ -109,62 +112,60 @@ function ui(
   }
 
   loadScope(scope, () => react);
-  loadInbox(exports, (name: string) => {
-    if (name === "react") return react;
-    if (name === "react/jsx-runtime")
-      return { jsx, jsxs: jsx, Fragment: "Fragment" };
-    if (name === "react-native" || name === "lucide-react-native")
-      return native;
-    if (name === "@react-navigation/native")
-      return { useIsFocused: () => true };
-    if (name === "expo-crypto")
-      return {
-        randomUUID: () =>
-          "00000000-0000-4000-8000-" + String(++nextId).padStart(12, "0"),
-      };
-    if (name === "../lib/api") return { ApiError };
-    if (name === "../lib/use-operation-scope") return scope;
-    if (name === "../provider")
-      return {
-        useZiipa: () => ({
-          api,
-          session: account
-            ? {
-                access_token: "local-account-" + account,
-                user: { id: account },
-              }
-            : null,
-          guest: !account,
-        }),
-      };
-    if (name === "../theme")
-      return { color: {}, font: {}, styles: {}, useTheme() {} };
-    if (name === "./desktop-layout")
-      return { useDesktopLayout: () => ({ desktop: false }) };
-    if (name === "./desktop-workspace") return { workspace: {} };
-    if (name === "./floating")
-      return {
-        Sheet: ({ title, onClose, children, footer }: Element["props"]) =>
-          jsx("Sheet", {
-            title,
-            children: [
-              action({ label: "Close panel", onPress: onClose }),
-              children,
-              footer,
-            ],
+  loadInbox(
+    exports,
+    (name: string) => {
+      if (name === "react") return react;
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
+      if (name === "react-native" || name === "lucide-react-native") return native;
+      if (name === "@react-navigation/native") return { useIsFocused: () => focused };
+      if (name === "expo-crypto")
+        return {
+          randomUUID: () => "00000000-0000-4000-8000-" + String(++nextId).padStart(12, "0"),
+        };
+      if (name === "../lib/api") return { ApiError };
+      if (name === "../lib/use-operation-scope") return scope;
+      if (name === "../provider")
+        return {
+          useZiipa: () => ({
+            api,
+            session: account
+              ? {
+                  access_token: "local-account-" + account,
+                  user: { id: account },
+                }
+              : null,
+            guest: !account,
           }),
-      };
-    if (name === "./ui")
-      return {
-        Action: action,
-        IconButton: action,
-        Field: ({ label, ...props }: Element["props"]) =>
-          jsx("TextInput", { ...props, accessibilityLabel: label }),
-        Notice: ({ text }: Element["props"]) =>
-          jsx("Notice", { children: text }),
-      };
-    throw new Error("Unexpected Inbox dependency " + name);
-  });
+        };
+      if (name === "../theme") return { color: {}, font: {}, styles: {}, useTheme() {} };
+      if (name === "./desktop-layout") return { useDesktopLayout: () => ({ desktop: false }) };
+      if (name === "./desktop-workspace") return { workspace: {} };
+      if (name === "./floating")
+        return {
+          Sheet: ({ title, onClose, children, footer }: Element["props"]) =>
+            jsx("Sheet", {
+              title,
+              children: [action({ label: "Close panel", onPress: onClose }), children, footer],
+            }),
+        };
+      if (name === "./ui")
+        return {
+          Action: action,
+          IconButton: action,
+          Field: ({ label, ...props }: Element["props"]) =>
+            jsx("TextInput", { ...props, accessibilityLabel: label }),
+          Notice: ({ text }: Element["props"]) => jsx("Notice", { children: text }),
+        };
+      throw new Error("Unexpected Inbox dependency " + name);
+    },
+    (fn: () => void) => {
+      const id = ++timerId;
+      timers.set(id, fn);
+      return id;
+    },
+    (id: number) => timers.delete(id),
+  );
 
   const notifications = () => destinations.push("notifications"),
     signIn = () => destinations.push("sign-in");
@@ -174,13 +175,10 @@ function ui(
   };
   function walk(node: any, path: string): any[] {
     if (Array.isArray(node))
-      return node.flatMap((child, index) =>
-        walk(child, path + "." + (child?.key ?? index)),
-      );
+      return node.flatMap((child, index) => walk(child, path + "." + (child?.key ?? index)));
     if (!node || typeof node !== "object" || !("props" in node))
       return typeof node === "string" ? [node] : [];
-    if (typeof node.type !== "function")
-      return [node, ...walk(node.props.children, path + "h")];
+    if (typeof node.type !== "function") return [node, ...walk(node.props.children, path + "h")];
     const id = path + ":" + node.type.name + ":" + (node.key ?? "");
     live.add(id);
     let hooks = mounted.get(id);
@@ -218,9 +216,7 @@ function ui(
     return render();
   }
   function byLabel(label: string) {
-    const node = render().find(
-      (item) => item?.props?.accessibilityLabel === label,
-    );
+    const node = render().find((item) => item?.props?.accessibilityLabel === label);
     assert.ok(node, label + " should be in the rendered Inbox");
     return node.props;
   }
@@ -243,6 +239,18 @@ function ui(
     edit,
     settle,
     texts,
+    setActive(value: boolean) {
+      appState.currentState = value ? "active" : "background";
+      appListeners.forEach((listener) => listener(appState.currentState));
+    },
+    setFocused(value: boolean) {
+      focused = value;
+    },
+    poll() {
+      const work = [...timers.values()];
+      timers.clear();
+      work.forEach((fn) => fn());
+    },
     setAccount(value: number) {
       account = value;
     },
@@ -251,9 +259,7 @@ function ui(
     },
     pressText(label: string) {
       const control = render().find(
-        (item) =>
-          item?.type === "Pressable" &&
-          item.props.children?.props?.children === label,
+        (item) => item?.type === "Pressable" && item.props.children?.props?.children === label,
       );
       assert.ok(control, label + " choice should be rendered");
       control.props.onPress();
@@ -275,6 +281,69 @@ test("Inbox offers sign in to guests without calling private endpoints", async (
   assert.equal(page.destinations.at(-1), "notifications");
 });
 
+test("emoji and quoted replies preserve request identity and expose recipient read state", async () => {
+  const incoming = message(5, "Can you help?");
+  let attempts = 0;
+  const page = ui((path, body) => {
+    if (path === conversationPath + "/read") return { through_id: 5, updated: 1 };
+    if (path === conversationPath && body) {
+      if (++attempts === 1) throw new Error("uncertain");
+      return { ...message(6, body.body, 1), reply_to_id: 5, reply: incoming, read_at: stamp };
+    }
+    if (path === conversationPath) return { person, messages: [incoming], next_before: null };
+    return [{ person, last_message: incoming, unread_count: 1 }];
+  });
+  await page.settle();
+  assert.ok(page.byLabel("1 unread messages"));
+  page.openRecipient(2);
+  await page.settle();
+  assert.deepEqual(page.calls.find((call) => call.path.endsWith("/read"))?.body, { through_id: 5 });
+  page.press("Reply to message 5");
+  page.press("Choose emoji");
+  page.press("Add 👍");
+  assert.equal(page.byLabel("Message").value, "👍");
+  page.press("Send message");
+  await page.settle();
+  assert.ok(page.byLabel("Cancel reply"));
+  page.press("Send message");
+  await page.settle();
+  const sends = page.calls.filter((call) => call.path === conversationPath && call.body);
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[0].body, sends[1].body);
+  assert.equal(sends[0].body.reply_to_id, 5);
+  assert.ok(page.texts().includes(" · Read"));
+  assert.throws(() => page.byLabel("Cancel reply"), /rendered Inbox/);
+});
+
+test("automatic refresh stops offscreen and in background and resumes only while active", async () => {
+  const page = ui();
+  await page.settle();
+  const initial = page.calls.length;
+  page.poll();
+  await page.settle();
+  assert.equal(page.calls.length, initial + 1);
+  page.setActive(false);
+  await page.settle();
+  const background = page.calls.length;
+  page.poll();
+  await page.settle();
+  assert.equal(page.calls.length, background);
+  page.setActive(true);
+  await page.settle();
+  assert.equal(page.calls.length, background + 1);
+  page.setFocused(false);
+  await page.settle();
+  const hidden = page.calls.length;
+  page.poll();
+  await page.settle();
+  assert.equal(page.calls.length, hidden);
+  page.setAccount(0);
+  await page.settle();
+  page.poll();
+  await page.settle();
+  assert.equal(page.calls.length, hidden);
+});
+
 test("explicit name search, older-message pagination, and idempotent reply retry", async () => {
   let postAttempts = 0;
   let rejectFirst: (error: Error) => void = () => {};
@@ -294,17 +363,13 @@ test("explicit name search, older-message pagination, and idempotent reply retry
         });
       return message(6, body.body, 1);
     }
-    if (path === conversationPath)
-      return { person, messages: [incoming], next_before: 5 };
+    if (path === conversationPath) return { person, messages: [incoming], next_before: 5 };
     return [];
   });
   await page.settle();
   page.press("New message");
   page.edit("Search people by name", "Prudence &");
-  assert.equal(
-    page.calls.filter((call) => call.path.includes("/people")).length,
-    0,
-  );
+  assert.equal(page.calls.filter((call) => call.path.includes("/people")).length, 0);
   page.press("Search people");
   await page.settle();
   page.press("Prudence");
@@ -342,8 +407,7 @@ test("explicit name search, older-message pagination, and idempotent reply retry
 });
 
 test("feedback is submitted to Ziipa with its category and shows staff replies", async () => {
-  const receipts: Array<ReturnType<typeof feedback> & { staff_reply: string }> =
-    [];
+  const receipts: Array<ReturnType<typeof feedback> & { staff_reply: string }> = [];
   const page = ui((path, body) => {
     if (path !== feedbackPath) return [];
     if (!body) return { items: receipts };
@@ -362,9 +426,7 @@ test("feedback is submitted to Ziipa with its category and shows staff replies",
   page.edit("Your feedback", "An uploader issue");
   page.press("Send feedback");
   await page.settle();
-  const submission = page.calls.find(
-    (call) => call.path === feedbackPath && call.body,
-  );
+  const submission = page.calls.find((call) => call.path === feedbackPath && call.body);
   assert.equal(submission?.body?.kind, "bug");
   assert.equal(submission?.body?.body, "An uploader issue");
   assert.ok(submission?.body?.request_id);
@@ -389,9 +451,7 @@ test("only received messages expose report and blocking requires confirmation", 
   page.openRecipient(2);
   const initial = await page.settle();
   assert.equal(
-    initial.filter(
-      (node) => node?.props?.accessibilityLabel === "Report message",
-    ).length,
+    initial.filter((node) => node?.props?.accessibilityLabel === "Report message").length,
     1,
   );
   page.press("Report message");
@@ -412,10 +472,10 @@ test("only received messages expose report and blocking requires confirmation", 
   page.press("Block this person");
   page.press("Block");
   await page.settle();
-  assert.deepEqual(
-    page.calls.find((call) => call.path === "/api/safety/block")?.body,
-    { user_id: 2, blocked: true },
-  );
+  assert.deepEqual(page.calls.find((call) => call.path === "/api/safety/block")?.body, {
+    user_id: 2,
+    blocked: true,
+  });
 });
 
 test("account switches ignore late private history", async () => {
@@ -444,9 +504,7 @@ test("account switches ignore late private history", async () => {
 
 test("a different signed-in account never inherits an unsent draft", async () => {
   const page = ui((path) =>
-    path === conversationPath
-      ? { person, messages: [], next_before: null }
-      : [],
+    path === conversationPath ? { person, messages: [], next_before: null } : [],
   );
   await page.settle();
   page.openRecipient(2);

@@ -23,6 +23,7 @@ import {
   Settings2,
   CalendarDays,
   Clapperboard,
+  MessageCircle,
   Send,
   Info,
 } from "lucide-react-native";
@@ -394,7 +395,7 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
         }
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {notificationCategories.map((category) => (
+        {notificationCategories.filter((category) => category !== "comments" || config?.categories.includes(category)).map((category) => (
           <View
             key={category}
             style={{ flexGrow: 1, flexBasis: "45%", minWidth: 140 }}
@@ -405,7 +406,9 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
                   ? "Calendar reminders"
                   : category === "recordings"
                     ? "Recordings & clips"
-                    : "Publishing updates"
+                    : category === "comments"
+                      ? "Comments & replies"
+                      : "Publishing updates"
               }
               checked={categories.includes(category)}
               disabled={busy || !preferences}
@@ -666,13 +669,17 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
             ? CalendarDays
             : delivery.category === "recordings"
               ? Clapperboard
-              : Send;
+              : delivery.category === "comments"
+                ? MessageCircle
+                : Send;
         const title =
           delivery.category === "calendar"
             ? "Calendar reminder"
             : delivery.category === "recordings"
               ? "Recording update"
-              : "Publishing update";
+              : delivery.category === "comments"
+                ? "Comment update"
+                : "Publishing update";
         return (
           <View
             key={delivery.id}
@@ -716,14 +723,16 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
                       `${notificationRoot}/deliveries/${delivery.id}/opened`,
                       {},
                     );
-                    if (valid())
-                      navigation.navigate(
-                        delivery.category === "calendar"
-                          ? "Calendar"
-                          : delivery.category === "recordings"
-                            ? "Recordings"
+                    if (!valid()) return;
+                    navigation.navigate(
+                      delivery.category === "calendar"
+                        ? "Calendar"
+                        : delivery.category === "recordings"
+                          ? "Recordings"
+                          : delivery.category === "comments"
+                            ? "NotificationMessages"
                             : "Campaigns",
-                      );
+                    );
                   })
                 }
               />

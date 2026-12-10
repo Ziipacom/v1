@@ -265,6 +265,10 @@ def current_permission(session, row):
         if device and device.status == 'active':
             service.revoke_device(session, device)
         return device, 'revoked'
+    if row.category == 'comments':
+        from comment_services import push_activity_visible
+        if not push_activity_visible(session, row):
+            return device, 'revoked'
     pref = session.get(NotificationPreference, row.owner_id, populate_existing=True)
     if not device or device.status != 'active' or device.revision != row.device_revision:
         return device, 'revoked'

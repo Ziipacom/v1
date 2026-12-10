@@ -1,13 +1,13 @@
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import type { NativeStackNavigationProp, NativeStackScreenProps } from "@react-navigation/native-stack";
-import { Bell, Check, RefreshCw, Settings, type LucideIcon } from "lucide-react-native";
+import { ArrowUpRight, Bell, Check, Heart, MessageCircle, RefreshCw, Settings, type LucideIcon } from "lucide-react-native";
 import { Action, Notice } from "../components/ui";
 import { useDesktopLayout } from "../components/desktop-layout";
 import { workspace, WorkspaceHeading } from "../components/desktop-workspace";
 import { CreatorInbox } from "../components/inbox";
 import { useZiipa } from "../provider";
-import { isUnreadNotification, notificationMessageTitle } from "../lib/account-messages";
+import { commentActivityTitle, isUnreadNotification, notificationMessageTitle } from "../lib/account-messages";
 import { notificationStatus } from "../lib/notification-types";
 import { useNotificationMessages } from "../lib/use-account-messages";
 import type { RootStack } from "../lib/types";
@@ -76,25 +76,50 @@ function NotificationShortcut({ title, label, icon: Icon, onPress, disabled, bus
 function NotificationMessagesContent({ navigation }: { navigation: Navigation }) {
   const { desktop } = useDesktopLayout();
   const { session, guest } = useZiipa();
-  const { deliveries, loading, markingId, error, unreadNotifications, refresh, markOpened } = useNotificationMessages();
+  const { deliveries, commentActivity, loading, markingId, error, unreadNotifications, refresh, markOpened } = useNotificationMessages();
   const [expanded, setExpanded] = useState<string | null>(null);
+  const receipts = deliveries?.filter((delivery) => delivery.category !== "comments");
+  const activityRows = [
+    ...commentActivity.map((activity) => ({ activity, createdAt: activity.created_at })),
+    ...(receipts ?? []).map((delivery) => ({ delivery, createdAt: delivery.created_at })),
+  ].sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
   return <ScrollView style={styles.screen} showsVerticalScrollIndicator={false}
     contentContainerStyle={desktop ? [workspace.page, workspace.narrow] : styles.page}>
-    {desktop ? <WorkspaceHeading title="Notifications" description="Private updates from your Ziipa activity." />
+    {desktop ? <WorkspaceHeading title="Notifications" description="" />
       : <Text accessibilityRole="header" style={styles.title}>Notifications</Text>}
     <View accessibilityRole="toolbar" accessibilityLabel="Notification tools" style={{ flexDirection: "row", gap: 8 }}>
       <NotificationShortcut title="Refresh" label="Refresh notifications" icon={RefreshCw} busy={loading} disabled={!!markingId || !session || guest} onPress={() => void refresh()} />
       <NotificationShortcut title="Settings" label="Notification settings" icon={Settings} onPress={() => navigation.navigate("Notifications", {tab: "Preferences"})} />
     </View>
-    {!session || guest ? <Notice text="Sign in to see your private Ziipa notification history. No sample messages are shown." /> : <>
+    {!session || guest ? <Notice text="Sign in to see your notifications." /> : <>
       {!!error && <Notice text={error} error />}
-      <Text style={styles.small}>{loading ? "Checking notification history…" : unreadNotifications === null ? "Notification status is unavailable." : `${unreadNotifications} new · latest 100 delivery receipts`}</Text>
-      <Text style={styles.small}>A new badge means the push provider accepted an update that you have not opened here. Provider acceptance does not prove it appeared on your device. Queued, failed and unverified deliveries are shown without a new badge.</Text>
-      {!loading && !error && deliveries?.length === 0 && <View style={[styles.panel, { alignItems: "center", paddingVertical: 30, gap: 12 }]}>
-        <Bell color={color.muted} size={32} /><Text style={styles.heading}>No notifications yet</Text>
-        <Text style={[styles.small, { textAlign: "center" }]}>Your calendar, recording and campaign delivery receipts will appear here when they exist. Nothing is sent by opening this page.</Text>
+      {unreadNotifications !== null && unreadNotifications > 0 && <Text style={styles.small}>{unreadNotifications} new</Text>}
+      {!loading && !error && deliveries && !activityRows.length && <View style={[styles.panel, { alignItems: "center", paddingVertical: 30, gap: 12 }]}>
+        <Bell color={color.muted} size={28} /><Text style={styles.heading}>No notifications yet</Text>
       </View>}
-      {deliveries?.map((delivery) => {
+      {activityRows.map((entry) => {
+        if ("activity" in entry) {
+          const { activity } = entry;
+          const title = commentActivityTitle(activity);
+          const Icon = activity.kind === "like" ? Heart : MessageCircle;
+          const unread = !activity.opened_at;
+          return <Pressable key={activity.id} accessibilityRole="button"
+            accessibilityLabel={`${title}${unread ? ", new" : ""}. Open comments`}
+            disabled={!!markingId}
+            onPress={async () => {
+              if (unread && !(await markOpened(activity.id))) return;
+              navigation.navigate("Watch", { itemId: activity.item_id, category: activity.category, openComments: true });
+            }}
+            style={[styles.panel, { flexDirection: "row", alignItems: "center", gap: 12, padding: 14 }]}>
+            <Icon color={unread ? color.lime : color.muted} size={20} />
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: color.text, fontFamily: font.semibold }}>{title}</Text>
+              <Text style={styles.small}>{dateLabel(activity.created_at)}</Text>
+            </View>
+            <ArrowUpRight color={color.muted} size={18} />
+          </Pressable>;
+        }
+        const { delivery } = entry;
         const unread = isUnreadNotification(delivery), open = expanded === delivery.id;
         return <View key={delivery.id} style={[styles.panel, { padding: 0, overflow: "hidden", borderColor: unread ? color.lime : color.border }]}>
           <Pressable accessibilityRole="button" accessibilityLabel={`${notificationMessageTitle(delivery)}${unread ? ", new" : ""}. ${open ? "Close" : "Open"} details`}

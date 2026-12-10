@@ -15,8 +15,10 @@ export function NotificationBridge() {
     let remove = () => {};
     void nativeNotificationListener((data) => {
       const deliveryId = notificationOpened(data);
-      if (current && session && deliveryId)
-        navigation.navigate("Notifications", { deliveryId });
+      if (!current || !session || !deliveryId) return;
+      if ((data as { category?: string }).category === "comments")
+        navigation.navigate("NotificationMessages");
+      else navigation.navigate("Notifications", { deliveryId });
     }).then((dispose) => {
       if (current) remove = dispose;
       else dispose();

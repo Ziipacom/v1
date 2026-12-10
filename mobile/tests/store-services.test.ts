@@ -83,7 +83,15 @@ function sameDeps(current: readonly unknown[], old?: readonly unknown[]) {
 function services(
   availablePlatforms: string[],
   outcome: PurchaseOutcome,
-  { sandbox = false, lab = false, storeKit = false } = {},
+  {
+    sandbox = false,
+    lab = false,
+    storeKit = false,
+    liveTwo = false,
+    nativeIos = false,
+    purchaseFails = false,
+    purchasePlanIds = undefined as Services["purchase_plan_ids"],
+  } = {},
 ) {
   const slots: unknown[] = [];
   const callbacks = new Map<
@@ -98,29 +106,37 @@ function services(
   let purchaseCalls = 0;
   let grants: Services["grants"] = [];
   let limit = gib;
-  const activePlan = sandbox || storeKit ? "storage_2" : plan;
+  const openedLinks: string[] = [];
+  const activePlan = sandbox || storeKit || liveTwo ? "storage_2" : plan;
   const activeProduct = storeKit
     ? purchaseHelpers.storeKitSandboxProduct
     : sandbox
       ? "sandbox_storage_2"
-      : product;
+      : liveTwo
+        ? "ziipa_storage_2_live_monthly"
+        : product;
   const environment = storeKit
     ? "storekit_sandbox"
     : sandbox
       ? "test_store"
       : "store";
   const activeContext: PurchaseContext =
-    sandbox || storeKit
+    sandbox || storeKit || liveTwo || nativeIos
       ? {
           ...context,
-          public_key: storeKit ? "appl_sdk_key" : "test_sdk_key",
+          public_key:
+            storeKit || nativeIos
+              ? "appl_sdk_key"
+              : sandbox
+                ? "test_sdk_key"
+                : "rcb_sdk_key",
           checkout_environment: environment,
           product_plans: { [activeProduct]: activePlan },
         }
       : context;
   const snapshot = (): Services => ({
     catalog:
-      sandbox || storeKit
+      sandbox || storeKit || liveTwo
         ? {
             ...catalog,
             plans: [{ ...catalog.plans[0], id: activePlan, storage_gib: 2 }],
@@ -128,6 +144,9 @@ function services(
         : catalog,
     billing_enabled: true,
     available_platforms: availablePlatforms,
+    ...(purchasePlanIds !== undefined
+      ? { purchase_plan_ids: purchasePlanIds }
+      : {}),
     checkout_environment: environment,
     grants,
     storage: { used_bytes: 0, limit_bytes: limit },
@@ -148,6 +167,7 @@ function services(
     price: providerPrice,
     purchase: async () => {
       purchaseCalls += 1;
+      if (purchaseFails) throw new Error("Uncertain store result");
       return outcome;
     },
   };
@@ -184,7 +204,13 @@ function services(
       },
     },
     "react-native": {
-      Platform: { OS: storeKit ? "ios" : "web" },
+      Platform: { OS: storeKit || nativeIos ? "ios" : "web" },
+      Pressable: "Pressable",
+      Linking: {
+        openURL: async (url: string) => {
+          openedLinks.push(url);
+        },
+      },
       Text: "Text",
       View: "View",
     },
@@ -235,6 +261,15 @@ function services(
     action,
     press,
     requests,
+    openedLinks,
+    text: () =>
+      render()
+        .filter((node) => node.type === "Text")
+        .flatMap((node) => node.props.children)
+        .filter(
+          (value) => typeof value === "string" || typeof value === "number",
+        )
+        .join(" "),
     setVerifiedAccount(value: Services["grants"], storageLimit: number) {
       grants = value;
       limit = storageLimit;
@@ -414,4 +449,99 @@ test("the StoreKit beta activates only an exact Apple sandbox receipt and quota"
   await flush();
   assert.equal(ui.activated(), true);
   assert.equal(ui.action(/manage subscription/i), undefined);
+});
+
+test("live 2 GiB requires explicit current-platform plan readiness and a real provider price", async () => {
+  for (const readiness of [
+    undefined,
+    {},
+    { ios: ["storage_2"] },
+    { web: [] },
+  ]) {
+    const ui = services(["web"], "submitted", {
+      liveTwo: true,
+      purchasePlanIds: readiness,
+    });
+    ui.render();
+    await flush();
+    assert.equal(ui.providerLoads(), 0);
+    assert.equal(ui.action(/subscribe/i), undefined);
+    assert.match(ui.text(), /subscriptions are currently unavailable/i);
+  }
+  const ui = services(["web"], "pending", {
+    liveTwo: true,
+    purchasePlanIds: { web: ["storage_2"] },
+  });
+  ui.render();
+  await flush();
+  assert.equal(ui.providerLoads(), 1);
+  assert.ok(ui.action(/€2,49/));
+  assert.equal(ui.action(/test checkout|free|\$0/i), undefined);
+  assert.match(ui.text(), /2\s+GiB total storage/);
+  ui.press(/€2,49/);
+  await flush();
+  const exact = {
+    ...grant,
+    plan: "storage_2",
+    product: "ziipa_storage_2_live_monthly",
+    sandbox: false,
+  };
+  ui.setVerifiedAccount([{ ...exact, sandbox: true }], 2 * gib);
+  ui.press(/check purchase status/i);
+  await flush();
+  assert.equal(ui.activated(), false);
+  ui.setVerifiedAccount([exact], 2 * gib);
+  ui.press(/check purchase status/i);
+  await flush();
+  assert.equal(ui.activated(), true);
+  assert.match(ui.text(), /Billed through Ziipa web/);
+  assert.doesNotMatch(ui.text(), /Sandbox subscription/);
+  assert.ok(ui.action(/manage subscription/i));
+});
+
+test("live Apple 2 GiB grants remain manageable without being labeled sandbox", async () => {
+  const ui = services(["ios"], "submitted", {
+    liveTwo: true,
+    nativeIos: true,
+    purchasePlanIds: { ios: ["storage_2"] },
+  });
+  ui.setVerifiedAccount(
+    [
+      {
+        ...grant,
+        plan: "storage_2",
+        product: "ziipa_storage_2_live_monthly",
+        store: "app_store",
+        sandbox: false,
+      },
+    ],
+    2 * gib,
+  );
+  ui.render();
+  await flush();
+  assert.match(ui.text(), /Active subscriptions/);
+  assert.match(ui.text(), /Billed through Apple/);
+  assert.doesNotMatch(ui.text(), /Sandbox subscription/);
+  assert.ok(ui.action(/manage subscription/i));
+  assert.equal(ui.action(/subscribe ·/i), undefined);
+  assert.deepEqual(ui.openedLinks, []);
+});
+
+test("explicit server no-sale readiness suppresses even a legacy mapped offer", async () => {
+  const ui = services(["web"], "submitted", { purchasePlanIds: { web: [] } });
+  ui.render();
+  await flush();
+  assert.equal(ui.providerLoads(), 0);
+  assert.equal(ui.action(/subscribe/i), undefined);
+});
+
+test("uncertain checkout keeps status reconciliation available instead of selling again", async () => {
+  const ui = services(["web"], "submitted", { purchaseFails: true });
+  ui.render();
+  await flush();
+  ui.press(/€2,49/);
+  await flush();
+  assert.equal(ui.purchaseCalls(), 1);
+  assert.ok(ui.action(/check purchase status/i));
+  assert.equal(ui.action(/subscribe/i), undefined);
 });

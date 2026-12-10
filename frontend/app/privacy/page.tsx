@@ -4,7 +4,8 @@ import { PolicyPage } from '@/components/policy-page';
 
 export const metadata: Metadata = {
   title: 'Ziipa Privacy Policy',
-  description: 'How Ziipa uses account information, media, and device permissions.',
+  description:
+    'How Ziipa uses account information, media, and device permissions.',
 };
 
 export default function PrivacyPage() {
@@ -12,22 +13,24 @@ export default function PrivacyPage() {
     <PolicyPage title="Ziipa Privacy Policy">
       <p>
         Niche Labs LLC operates Ziipa. For privacy questions or help with your
-        data, email <a href="mailto:ziipaziipa@gmail.com">ziipaziipa@gmail.com</a>.
+        data, email{' '}
+        <a href="mailto:ziipaziipa@gmail.com">ziipaziipa@gmail.com</a>.
       </p>
       <section>
         <h2>Information Ziipa uses</h2>
         <p>
           We use your name, email, password hash, account settings, and session
           information to provide and protect your account. We store the media,
-          edits, posts, comments, feeds, bookmarks, and preferences you save.
-          We use reports and account activity to investigate abuse and keep the
+          edits, posts, comments, feeds, bookmarks, and preferences you save. We
+          use reports and account activity to investigate abuse and keep the
           service reliable. Account email is used for verification, password
           recovery, and account support.
         </p>
         <p>
           Ziipa stores your Inbox messages for you and the other participant.
-          The Ziipa team can review feedback and messages reported by a participant.
-          Account exports include your messages and feedback.
+          Participants can see quoted replies and when messages are marked read.
+          The Ziipa team can review feedback and messages reported by a
+          participant. Account exports include your messages and feedback.
         </p>
       </section>
       <section>
@@ -41,8 +44,8 @@ export default function PrivacyPage() {
         </p>
         <p>
           If you import public posts from a connected account, Ziipa stores a
-          snapshot of the public information you authorize it to read. Read
-          more about <Link href="/network-imports">public network imports</Link>.
+          snapshot of the public information you authorize it to read. Read more
+          about <Link href="/network-imports">public network imports</Link>.
         </p>
       </section>
       <section>
@@ -68,6 +71,25 @@ export default function PrivacyPage() {
           network to identify it. If you choose to publish on a blockchain or
           public IPFS, those records and copies may remain available after you
           delete your Ziipa account. Keep your wallet recovery phrase private.
+        </p>
+      </section>
+      <section>
+        <h2>Subscriptions and purchase information</h2>
+        <p>
+          If you purchase a subscription, Apple, Google Play, or the available
+          web checkout provider processes the purchase. Ziipa uses RevenueCat to
+          verify subscription access and sync it with your Ziipa account. We
+          store a randomly generated billing identifier linked to your account,
+          the verified product and plan, billing store, subscription expiry,
+          whether the purchase is a sandbox test, and the time of verification.
+          Payment details are entered through provider checkout.
+        </p>
+        <p>
+          You can sync purchases in Services. Manage renewal or cancellation
+          through the provider that billed you. Deleting your Ziipa account
+          removes its billing link from Ziipa but does not cancel a subscription
+          with that provider. The provider manages its purchase records under
+          its own policies.
         </p>
       </section>
       <section>

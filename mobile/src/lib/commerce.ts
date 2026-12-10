@@ -68,6 +68,7 @@ export type Services = {
   };
   billing_enabled: boolean;
   available_platforms: string[];
+  purchase_plan_ids?: Partial<Record<"ios" | "android" | "web", string[]>>;
   checkout_environment?: CheckoutEnvironment | null;
   restore_platforms?: string[];
   grants: {

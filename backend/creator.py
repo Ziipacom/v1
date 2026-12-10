@@ -105,8 +105,29 @@ class CreatorComment(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     owner_id: Mapped[int] = mapped_column(ForeignKey('users.id'))
     item_id: Mapped[str] = mapped_column(String(64), index=True)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey('creator_comments.id', ondelete='CASCADE'), nullable=True, index=True)
     body: Mapped[str] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class CreatorCommentLike(Base):
+    __tablename__ = 'creator_comment_likes'
+    comment_id: Mapped[str] = mapped_column(ForeignKey('creator_comments.id', ondelete='CASCADE'), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class CommentActivity(Base):
+    __tablename__ = 'comment_activity'
+    __table_args__ = (UniqueConstraint('owner_id', 'kind', 'comment_id', 'actor_id', name='uq_comment_activity_recipient_event'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey('creator_items.id', ondelete='CASCADE'), index=True)
+    comment_id: Mapped[str] = mapped_column(ForeignKey('creator_comments.id', ondelete='CASCADE'), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Caption(BaseModel):
@@ -263,6 +284,11 @@ class FeedInput(BaseModel):
 
 class CommentInput(BaseModel):
     body: str = Field(min_length=1, max_length=1000, pattern=r'.*\S.*')
+    parent_id: uuid.UUID | None = None
+
+
+class CommentLikeInput(BaseModel):
+    liked: bool
 
 
 class ConnectionInput(BaseModel):
@@ -694,7 +720,8 @@ def delete_item(item_id: uuid.UUID, user: User = Depends(current_user), session:
         raise HTTPException(409, 'A creation removed by moderation cannot be deleted here.')
     # The item owns the post and its discussion, not the uploaded files,
     # shared renditions or delivery receipts. Those can outlive this item.
-    session.execute(delete(CreatorComment).where(CreatorComment.item_id == row.id))
+    from comment_services import delete_item_comments
+    delete_item_comments(session, row.id)
     session.delete(row)
     session.commit()
     from media_workflows import notify_workflows
@@ -773,29 +800,21 @@ def create_feed(data: FeedInput, user: User = Depends(current_user), session: Se
 
 @router.get('/items/{item_id}/comments')
 def comments(item_id: str, user: User = Depends(current_user), session: Session = Depends(db)):
-    assert_visible(item_id, session, user)
-    rows = session.scalars(select(CreatorComment).where(CreatorComment.item_id == item_id).order_by(CreatorComment.created_at.desc()).limit(100)).all()
-    prefs = prefs_for(session, user)
-    from admin_services import account_is_active, comment_is_visible
-    return [{'id': r.id, 'body': r.body, 'creator': session.get(User, r.owner_id).name, 'creator_id': r.owner_id} for r in rows if account_is_active(session, r.owner_id) and comment_is_visible(session, r.id) and r.owner_id not in prefs['blocked_user_ids'] and session.get(User, r.owner_id).name not in prefs['blocked_creators'] and not any(w.lower() in r.body.lower() for w in prefs['muted_words'] if w.strip())]
+    from comment_services import list_comments
+    return list_comments(session, item_id, user)
 
 
 @router.post('/items/{item_id}/comments', dependencies=[Depends(guard)])
 def add_comment(item_id: str, data: CommentInput, user: User = Depends(current_user), session: Session = Depends(db)):
-    from media_rewards import lock_user, award_comment_reward
-    lock_user(session, user)
-    assert_visible(item_id, session, user)
-    item = session.get(CreatorItem, item_id)
-    if item and item.owner_id != user.id:
-        owner_prefs = prefs_for(session, session.get(User, item.owner_id))
-        if user.id in owner_prefs['blocked_user_ids'] or user.name in owner_prefs['blocked_creators']:
-            raise HTTPException(403, 'You cannot comment on this creator’s posts.')
-    row = CreatorComment(owner_id=user.id, item_id=item_id, body=data.body.strip())
-    session.add(row)
-    session.flush()
-    award_comment_reward(session, user, item, row)
-    session.commit()
-    return {'id': row.id, 'body': row.body, 'creator': user.name, 'creator_id': user.id}
+    from comment_services import create_comment
+    return create_comment(session, item_id, data, user)
+
+
+@router.put('/items/{item_id}/comments/{comment_id}/like', dependencies=[Depends(guard)])
+def like_comment(item_id: str, comment_id: uuid.UUID, data: CommentLikeInput,
+                 user: User = Depends(current_user), session: Session = Depends(db)):
+    from comment_services import set_comment_like
+    return set_comment_like(session, item_id, str(comment_id), data.liked, user)
 
 
 @router.post('/media', dependencies=[Depends(guard)])

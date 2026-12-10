@@ -1,4 +1,8 @@
-import type { CheckoutEnvironment, PurchaseContext } from "./commerce";
+import type {
+  CheckoutEnvironment,
+  PurchaseContext,
+  Services,
+} from "./commerce";
 
 export const testStoragePlan = "storage_2";
 export const storeKitSandboxProduct = "ziipa_storage_2_sandbox_monthly";
@@ -119,7 +123,36 @@ export function paidServicePlan(
       : null;
   if (environment === "test_store")
     return plan === testStoragePlan ? plan : null;
-  return plan && plan !== "free" && plan !== testStoragePlan ? plan : null;
+  // Production storage uses a separately reviewed SKU, never a sandbox SKU.
+  if (
+    product === storeKitSandboxProduct ||
+    product === "ziipa_storage_2_monthly"
+  )
+    return null;
+  return plan && plan !== "free" ? plan : null;
+}
+
+/** New live storage requires explicit server readiness; old clients retain 10/50 GiB. */
+export function servicePlanAvailable(
+  account: Pick<Services, "purchase_plan_ids" | "checkout_environment">,
+  platform: string | null,
+  plan: string,
+) {
+  if (
+    !platform ||
+    !["ios", "android", "web"].includes(platform) ||
+    ![testStoragePlan, "storage_10", "storage_50"].includes(plan)
+  )
+    return false;
+  if (account.purchase_plan_ids !== undefined) {
+    const plans =
+      account.purchase_plan_ids?.[platform as "ios" | "android" | "web"];
+    return Array.isArray(plans) && plans.includes(plan);
+  }
+  return account.checkout_environment === "test_store" ||
+    account.checkout_environment === "storekit_sandbox"
+    ? plan === testStoragePlan
+    : plan !== testStoragePlan;
 }
 
 export function safeWebSubscriptionUrl(value: string | null) {

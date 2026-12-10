@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Linking, Platform, Text, View } from "react-native";
+import { Linking, Platform, Pressable, Text, View } from "react-native";
 import { Package, RefreshCw } from "lucide-react-native";
 import { Action, IconButton, Notice } from "./ui";
 import { limitedStoreBeta } from "../lib/config";
@@ -19,6 +19,7 @@ import {
 } from "../lib/service-purchases";
 import {
   serviceCheckoutEnvironment,
+  servicePlanAvailable,
   storeKitSandboxProduct,
   testStoragePlan,
 } from "../lib/service-purchase-session";
@@ -29,7 +30,6 @@ const platform =
   Platform.OS === "ios" || Platform.OS === "android" || Platform.OS === "web"
     ? Platform.OS
     : null;
-const storagePlans = new Set([testStoragePlan, "storage_10", "storage_50"]);
 const purchasesLocked = limitedStoreBeta && !serviceStoreKitSandboxEnabled;
 const checkoutEnvironment = serviceCheckoutEnvironment(
   serviceTestStoreEnabled,
@@ -125,7 +125,10 @@ export function StoreServices({ visible }: { visible: boolean }) {
             !platform ||
             purchasesLocked ||
             result.checkout_environment !== checkoutEnvironment ||
-            !result.available_platforms.includes(platform)
+            !result.available_platforms.includes(platform) ||
+            !result.catalog.plans.some((plan) =>
+              servicePlanAvailable(result, platform, plan.id),
+            )
           )
             return;
           const context = await api<PurchaseContext>(
@@ -139,8 +142,10 @@ export function StoreServices({ visible }: { visible: boolean }) {
           if (current()) {
             setOffering({
               context,
-              options: offered.filter((option) =>
-                storagePlans.has(option.plan),
+              options: offered.filter(
+                (option) =>
+                  servicePlanAvailable(result, platform, option.plan) &&
+                  context.product_plans[option.product] === option.plan,
               ),
             });
           }
@@ -170,7 +175,9 @@ export function StoreServices({ visible }: { visible: boolean }) {
       ({ plan, product, sandbox }) =>
         plan === option.plan &&
         product === option.product &&
-        (checkoutEnvironment === "store" || sandbox === true),
+        (checkoutEnvironment === "store"
+          ? option.plan !== testStoragePlan || sandbox === false
+          : sandbox === true),
     );
     const plan = result.catalog.plans.find((value) => value.id === option.plan);
     if (
@@ -189,7 +196,9 @@ export function StoreServices({ visible }: { visible: boolean }) {
       purchasesLocked ||
       pending ||
       (account && verifiedGrants(account).length > 0) ||
-      !offering
+      !offering ||
+      !account ||
+      !servicePlanAvailable(account, platform, option.plan)
     )
       return;
     void run(
@@ -209,9 +218,14 @@ export function StoreServices({ visible }: { visible: boolean }) {
           context.public_key !== offering.context.public_key
         )
           throw new Error("Plans changed");
-        const outcome = await option.purchase();
-        if (!current() || outcome === "cancelled") return;
+        // An uncertain SDK result must not immediately expose another purchase.
         setPending(option);
+        const outcome = await option.purchase();
+        if (!current()) return;
+        if (outcome === "cancelled") {
+          setPending(null);
+          return;
+        }
         if (outcome === "submitted") await verifyPurchase(option, current);
       },
     );
@@ -290,28 +304,32 @@ export function StoreServices({ visible }: { visible: boolean }) {
     (account?.restore_platforms ?? account?.available_platforms)?.includes(
       platform,
     );
-  const grant = account && verifiedGrants(account)[0];
+  const grants = account ? verifiedGrants(account) : [];
   const canManage =
     restoreAllowed &&
-    grant &&
-    grant.plan !== testStoragePlan &&
     checkoutEnvironment === "store" &&
-    ((platform === "ios" && grant.store === "app_store") ||
-      (platform === "android" && grant.store === "play_store") ||
-      (platform === "web" &&
-        grant.store !== "app_store" &&
-        grant.store !== "play_store"));
+    grants.some(
+      (grant) =>
+        !grant.sandbox &&
+        ((platform === "ios" && grant.store === "app_store") ||
+          (platform === "android" && grant.store === "play_store") ||
+          (platform === "web" &&
+            grant.store !== "app_store" &&
+            grant.store !== "play_store")),
+    );
   const offers =
     account?.catalog.plans.flatMap((plan) => {
       const option = offering?.options.find((item) => item.plan === plan.id);
-      return option ? [{ plan, option }] : [];
+      return option && servicePlanAvailable(account!, platform, plan.id)
+        ? [{ plan, option }]
+        : [];
     }) ?? [];
 
   return (
     <View style={{ gap: 14 }}>
       <View style={styles.between}>
         <Text accessibilityRole="header" style={styles.heading}>
-          Your storage
+          Services
         </Text>
         <IconButton
           icon={RefreshCw}
@@ -330,12 +348,41 @@ export function StoreServices({ visible }: { visible: boolean }) {
             </Text>
           </View>
           <Text style={styles.small}>
-            {grant?.plan === testStoragePlan
-              ? "Sandbox storage"
-              : grant
-                ? `Billed through ${billingSource(grant.store)}`
-                : "Free plan"}
+            {grants.length ? "Verified account allowance" : "Free plan"}
           </Text>
+        </View>
+      )}
+      {grants.length > 0 && (
+        <View style={{ gap: 10 }}>
+          <Text accessibilityRole="header" style={styles.label}>
+            Active subscriptions
+          </Text>
+          {grants.map((grant) => {
+            const plan = account?.catalog.plans.find(
+              (item) => item.id === grant.plan,
+            );
+            return (
+              <View
+                key={`${grant.store}:${grant.product}`}
+                style={styles.panel}
+              >
+                <Text style={styles.label}>
+                  {plan
+                    ? `${plan.storage_gib} GiB storage`
+                    : "Active subscription"}
+                </Text>
+                <Text style={styles.small}>
+                  {grant.sandbox
+                    ? "Sandbox subscription"
+                    : `Billed through ${billingSource(grant.store)}`}
+                </Text>
+                <Text style={styles.small}>
+                  Access through{" "}
+                  {new Date(grant.expires_at).toLocaleDateString()}
+                </Text>
+              </View>
+            );
+          })}
         </View>
       )}
       {!!error && <Notice error text={error} />}
@@ -357,14 +404,23 @@ export function StoreServices({ visible }: { visible: boolean }) {
             }
           />
         </>
-      ) : !grant && offers.length > 0 ? (
+      ) : grants.length === 0 && offers.length > 0 ? (
         <>
           <Text accessibilityRole="header" style={styles.heading}>
             Storage upgrades
           </Text>
+          {checkoutEnvironment === "store" && (
+            <Text style={styles.small}>
+              Renews monthly until canceled through your billing provider.
+              Confirm the price and terms in checkout. Storage packages do not
+              stack.
+            </Text>
+          )}
           {offers.map(({ plan, option }) => (
             <View key={option.product} style={styles.panel}>
-              <Text style={styles.label}>{plan.storage_gib} GiB storage</Text>
+              <Text style={styles.label}>
+                {plan.storage_gib} GiB total storage
+              </Text>
               <Action
                 title={
                   checkoutEnvironment !== "store"
@@ -377,9 +433,9 @@ export function StoreServices({ visible }: { visible: boolean }) {
             </View>
           ))}
         </>
-      ) : !grant && account && !busy && !error ? (
+      ) : grants.length === 0 && account && !busy && !error ? (
         <Text style={styles.small}>
-          Storage upgrades are currently unavailable.
+          Subscriptions are currently unavailable on this device.
         </Text>
       ) : null}
       {busy === "load" && <Text style={styles.small}>Loading services…</Text>}
@@ -406,6 +462,37 @@ export function StoreServices({ visible }: { visible: boolean }) {
           onPress={restore}
         />
       )}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+        {[
+          { title: "Terms of use", url: "https://ziipa.com/terms" },
+          { title: "Privacy policy", url: "https://ziipa.com/privacy" },
+          ...(platform === "ios"
+            ? [
+                {
+                  title: "Apple standard license",
+                  url: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
+                },
+              ]
+            : []),
+        ].map(({ title, url }) => (
+          <Pressable
+            key={url}
+            accessibilityRole="link"
+            accessibilityLabel={title}
+            disabled={!!busy}
+            onPress={() => {
+              void Linking.openURL(url).catch(() => {
+                setError("The policy page couldn’t open. Try again shortly.");
+              });
+            }}
+            style={{ minHeight: 44, justifyContent: "center" }}
+          >
+            <Text style={[styles.small, { textDecorationLine: "underline" }]}>
+              {title}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
     </View>
   );
 }

@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   Share,
   Text,
@@ -16,6 +15,7 @@ import {
   Bookmark,
   Flag,
   Heart,
+  MessageCircle,
   Scissors,
   Share2,
   ShieldOff,
@@ -23,10 +23,11 @@ import {
 } from "lucide-react-native";
 import { Action, Field, IconButton, Notice, Pill } from "../components/ui";
 import { MediaPlayer } from "../components/player";
+import { ConversationSheet } from "../components/conversation-sheet";
 import { RemixAttribution, RemixPanel } from "../components/remix-panel";
 import { useZiipa } from "../provider";
-import { color, font, styles } from "../theme";
-import type { Comment, RootStack } from "../lib/types";
+import { font, styles } from "../theme";
+import type { RootStack } from "../lib/types";
 
 const reasons = [
   { id: "harassment", title: "Harassment" },
@@ -48,8 +49,7 @@ export function PostScreen({
     data.drafts.find((i) => i.id === routed.id) ||
     data.items.find((i) => i.id === routed.id) ||
     routed;
-  const [comments, setComments] = useState<Comment[]>([]);
-  const [body, setBody] = useState("");
+  const [commentsOpen, setCommentsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [reporting, setReporting] = useState(false);
@@ -57,20 +57,6 @@ export function PostScreen({
   const [reason, setReason] = useState("harassment");
   const [details, setDetails] = useState("");
   const [remixOpen, setRemixOpen] = useState(false);
-  useEffect(() => {
-    let live = true;
-    if (session)
-      api<Comment[]>(`/api/creator/items/${item.id}/comments`)
-        .then((c) => {
-          if (live) setComments(c);
-        })
-        .catch((e) => {
-          if (live) setError(e.message);
-        });
-    return () => {
-      live = false;
-    };
-  }, [item.id, session, api]);
   function requireAccount(action: () => void) {
     if (guest) navigation.navigate("Login");
     else action();
@@ -80,23 +66,6 @@ export function PostScreen({
     setError("");
     try {
       await toggle(key, item.id);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function comment() {
-    if (!body.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const saved = await api<Comment>(
-        `/api/creator/items/${item.id}/comments`,
-        { body: body.trim() },
-      );
-      setComments((c) => [saved, ...c]);
-      setBody("");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -259,65 +228,25 @@ export function PostScreen({
         {!!error && <Notice error text={error} />}
         <View style={styles.separator} />
         <Text style={styles.heading}>The conversation</Text>
-        {guest ? (
-          <Action
-            secondary
-            title="Sign in to join in"
-            onPress={() => navigation.navigate("Login")}
-          />
-        ) : (
-          <>
-            <Field
-              label="Add a comment"
-              value={body}
-              onChangeText={setBody}
-              maxLength={1000}
-              multiline
-              editable={!busy}
-              placeholder="Keep it thoughtful. Keep it kind."
-            />
-            <Action
-              title="Post comment"
-              onPress={() => void comment()}
-              busy={busy}
-              disabled={!body.trim()}
-            />
-          </>
-        )}
-        {comments.length === 0 && (
-          <Text style={styles.small}>No comments yet.</Text>
-        )}
-        {comments.map((c) => (
-          <View key={c.id} style={styles.panel}>
-            <View style={styles.between}>
-              <Text style={{ fontFamily: font.semibold, color: color.text }}>
-                {c.creator}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Report comment by ${c.creator}`}
-                onPress={() => {
-                  setCommentId(c.id);
-                  setReporting(true);
-                }}
-                style={{ padding: 10 }}
-              >
-                <Flag size={16} color={color.faint} />
-              </Pressable>
-            </View>
-            <Text style={styles.body}>{c.body}</Text>
-            {c.creator_id !== session?.user.id && (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => block(c.creator_id, c.creator)}
-                style={{ minHeight: 44, justifyContent: "center" }}
-              >
-                <Text style={styles.small}>Block creator</Text>
-              </Pressable>
-            )}
-          </View>
-        ))}
+        <Action
+          title={guest ? "Sign in to join in" : "Open conversation"}
+          icon={MessageCircle}
+          secondary
+          onPress={() =>
+            guest ? navigation.navigate("Login") : setCommentsOpen(true)
+          }
+        />
       </ScrollView>
+      <ConversationSheet
+        item={item}
+        visible={commentsOpen}
+        onClose={() => setCommentsOpen(false)}
+        onCreator={(id) => navigation.navigate("Profile", { creatorId: id })}
+        onSignIn={() => {
+          setCommentsOpen(false);
+          navigation.navigate("Login");
+        }}
+      />
       {remixOpen && (
         <RemixPanel
           item={item}

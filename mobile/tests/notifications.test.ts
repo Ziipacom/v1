@@ -175,6 +175,19 @@ test("actual push worker strips private payload text and opens only a fixed orig
   await Promise.all(pending);
   assert.deepEqual(app.opened, ["https://ziipa.com/portal"]);
   app.events.push({
+    data: { json: () => ({ data: { ...payload, category: "comments" } }) },
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+  });
+  await Promise.all(pending);
+  assert.equal(app.shown[1].options.body, "You have new activity in Ziipa.");
+  assert.doesNotMatch(JSON.stringify(app.shown[1]), /Secret|appointment|evil/);
+  app.events.notificationclick({
+    notification: { data: app.shown[1].options.data, close: () => {} },
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+  });
+  await Promise.all(pending);
+  assert.equal(app.opened[1], "https://ziipa.com/studio/?view=notifications");
+  app.events.push({
     data: {
       json: () => ({
         title: "Ziipa",

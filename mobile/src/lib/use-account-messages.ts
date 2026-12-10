@@ -30,6 +30,11 @@ export function useNotificationMessages() {
     if (identity && focused && foreground && controller.matches(identity)) await controller.refresh();
   }, [controller, identity, focused, foreground]);
   useEffect(() => {
+    if (!identity || !focused || !foreground) return;
+    const timer = setInterval(() => void refresh(), 30000);
+    return () => clearInterval(timer);
+  }, [identity, focused, foreground, refresh]);
+  useEffect(() => {
     const listener = (source: NotificationMessagesSession) => { if (source !== controller) void refresh(); };
     openedListeners.add(listener);
     return () => { openedListeners.delete(listener); };

@@ -33,7 +33,8 @@ import {
   VolumeX,
 } from "lucide-react-native";
 import { CategoryDock, FloatButton, Sheet } from "../components/floating";
-import { Action, Cover, Field, Notice } from "../components/ui";
+import { Action, Cover, Notice } from "../components/ui";
+import { ConversationSheet } from "../components/conversation-sheet";
 import { useDesktopLayout } from "../components/desktop-layout";
 import { ReelMedia } from "../components/reel-media";
 import { PhotoSteps } from "../components/photo-steps";
@@ -79,7 +80,9 @@ export function WatchScreen({
   } | null>(null);
   const localPost = fromCreator
     ? undefined
-    : [...data.items, ...data.drafts].find((post) => post.id === route.params?.itemId);
+    : [...data.items, ...data.drafts].find(
+        (post) => post.id === route.params?.itemId,
+      );
   useEffect(() => {
     let active = true;
     const id = route.params?.itemId;
@@ -109,12 +112,19 @@ export function WatchScreen({
     if (fromCreator) {
       const collection = profile.value;
       const gallery = creatorGalleryItems(collection, creatorId, category);
-      if (!requestedId || gallery.some((post) => post.id === requestedId)) return gallery;
+      if (!requestedId || gallery.some((post) => post.id === requestedId))
+        return gallery;
 
       // The profile collection is capped. An older published item can still open from its owner's profile.
-      if (session?.user.id === creatorId && collection?.creator.id === creatorId) {
+      if (
+        session?.user.id === creatorId &&
+        collection?.creator.id === creatorId
+      ) {
         const requested = creatorGalleryItems(
-          { ...collection, items: data.drafts.filter((post) => post.id === requestedId) },
+          {
+            ...collection,
+            items: data.drafts.filter((post) => post.id === requestedId),
+          },
           creatorId,
           category,
         );
@@ -123,15 +133,23 @@ export function WatchScreen({
       return [];
     }
     if (requestedId && !requestedPost) return [];
-    const all = category === "all"
-      ? data.items
-      : data.items.filter((item) => inCreativeWorld(item, category));
+    const all =
+      category === "all"
+        ? data.items
+        : data.items.filter((item) => inCreativeWorld(item, category));
     return requestedPost && !all.some((item) => item.id === requestedPost.id)
       ? [requestedPost, ...all]
       : all;
   }, [
-    fromCreator, profile.value, creatorId, category, route.params?.itemId,
-    data.items, data.drafts, requestedPost, session?.user.id,
+    fromCreator,
+    profile.value,
+    creatorId,
+    category,
+    route.params?.itemId,
+    data.items,
+    data.drafts,
+    requestedPost,
+    session?.user.id,
   ]);
   const start = Math.max(
     0,
@@ -154,8 +172,6 @@ export function WatchScreen({
   const [panel, setPanel] = useState<"comments" | "more" | "remix" | null>(
     null,
   );
-  const [body, setBody] = useState("");
-  const [comments, setComments] = useState<Comment[]>([]);
   const [sampleComments, setSampleComments] = useState<
     Record<string, Comment[]>
   >({});
@@ -189,62 +205,20 @@ export function WatchScreen({
     devicePreferences.startMuted,
   ]);
   useEffect(() => {
-    if (panel !== "comments" || !item) return;
-    setError("");
-    setBody("");
-    if (guest) {
-      setComments(sampleComments[item.id] || []);
-      return;
+    if (
+      route.params?.openComments &&
+      item &&
+      (!route.params.itemId || route.params.itemId === item.id)
+    ) {
+      setPanel("comments");
+      navigation.setParams({ openComments: undefined });
     }
-    let live = true;
-    api<Comment[]>(`/api/creator/items/${item.id}/comments`)
-      .then((result) => {
-        if (live) setComments(result);
-      })
-      .catch((e) => {
-        if (live) setError(e.message);
-      });
-    return () => {
-      live = false;
-    };
-  }, [panel, item?.id, guest, api, sampleComments]);
+  }, [route.params?.openComments, route.params?.itemId, item?.id, navigation]);
   async function react(key: "liked" | "saved") {
     if (!item || busy) return;
     setBusy(true);
     try {
       await toggle(key, item.id);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function comment() {
-    if (!body.trim() || !item || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      if (guest) {
-        const entry: Comment = {
-          id: `sample-${Date.now()}`,
-          creator: "You · preview",
-          creator_id: 0,
-          body: body.trim(),
-        };
-        setSampleComments((old) => ({
-          ...old,
-          [item.id]: [entry, ...(old[item.id] || [])],
-        }));
-      } else {
-        const entry = await api<Comment>(
-          `/api/creator/items/${item.id}/comments`,
-          {
-            body: body.trim(),
-          },
-        );
-        setComments((old) => [entry, ...old]);
-      }
-      setBody("");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -484,7 +458,11 @@ export function WatchScreen({
           label="Open Studio"
           icon={Menu}
           plain
-          onPress={() => navigation.navigate("Studio", { category: category === "all" ? undefined : category })}
+          onPress={() =>
+            navigation.navigate("Studio", {
+              category: category === "all" ? undefined : category,
+            })
+          }
         />
       </View>
       {!!item && (
@@ -646,10 +624,10 @@ export function WatchScreen({
                 ? "Loading creator Gallery…"
                 : profile.error || "No creations available in this Gallery"
               : route.params?.itemId
-              ? postLoadError?.identity === requestedIdentity
-                ? postLoadError.text
-                : "Loading creation…"
-              : "No creations yet"}
+                ? postLoadError?.identity === requestedIdentity
+                  ? postLoadError.text
+                  : "Loading creation…"
+                : "No creations yet"}
           </Text>
           <Text style={styles.body}>Choose another creative world below.</Text>
         </View>
@@ -670,7 +648,10 @@ export function WatchScreen({
         selected={category}
         onSelect={(id) => {
           if (id === "store") {
-            navigation.navigate("Store", creatorId ? { sellerId: creatorId } : undefined);
+            navigation.navigate(
+              "Store",
+              creatorId ? { sellerId: creatorId } : undefined,
+            );
             return;
           }
           navigation.setParams({ itemId: undefined, category: id });
@@ -678,103 +659,68 @@ export function WatchScreen({
         }}
         onInbox={() => navigation.navigate("Utility", { kind: "inbox" })}
       />
-      {panel && panel !== "remix" && item && (
-        <Sheet
-          title={panel === "comments" ? "The conversation" : "Make it your own"}
+      {item && (
+        <ConversationSheet
+          item={item}
+          visible={panel === "comments"}
           onClose={() => setPanel(null)}
-          footer={
-            panel === "comments" ? (
-              <View style={{ gap: 8 }}>
-                {!!error && <Notice text={error} error />}
-                <Field
-                  label="Add a comment"
-                  value={body}
-                  onChangeText={setBody}
-                  maxLength={1000}
-                  multiline
-                  placeholder="Share a little good energy…"
-                  style={{ minHeight: 48, maxHeight: 66, paddingVertical: 9 }}
-                />
-                <Action
-                  title={guest ? "Add sample comment" : "Post comment"}
-                  onPress={() => void comment()}
-                  disabled={!body.trim()}
-                  busy={busy}
-                />
-              </View>
-            ) : undefined
+          onCreator={(id) => navigation.navigate("Profile", { creatorId: id })}
+          onSignIn={() => {
+            setPanel(null);
+            navigation.navigate("Login");
+          }}
+          allowSample
+          sampleComments={sampleComments[item.id] || []}
+          onSampleChange={(rows) =>
+            setSampleComments((old) => ({ ...old, [item.id]: rows }))
           }
-        >
-          {panel === "comments" ? (
-            <>
-              {guest && (
-                <Text style={styles.small}>
-                  Sample comments stay in this preview. Nothing is posted
-                  publicly.
-                </Text>
-              )}
-              {comments.length ? (
-                comments.map((c) => (
-                  <View key={c.id} style={{ gap: 5, paddingVertical: 8 }}>
-                    <Text style={{ color: "white", fontFamily: font.semibold }}>
-                      {c.creator}
-                    </Text>
-                    <Text style={styles.body}>{c.body}</Text>
-                  </View>
-                ))
-              ) : (
-                <Text style={styles.body}>Start the conversation.</Text>
-              )}
-            </>
-          ) : (
-            <>
-              <Text style={styles.body}>{item.description}</Text>
-              <Action
-                title="Remix this idea"
-                icon={Scissors}
-                onPress={() => {
-                  setPanel("remix");
-                }}
-              />
-              <Action
-                title="Share title"
-                icon={Share2}
-                secondary
-                onPress={() => {
-                  void Share.share({
-                    message: `${item.title} — ${item.creator} on Ziipa. https://ziipa.com`,
-                  }).catch((e) => setError(e.message));
-                }}
-              />
-              <Action
-                title="Details, reporting & safety"
-                secondary
-                onPress={() => {
-                  setPanel(null);
-                  navigation.navigate("Post", { item });
-                }}
-              />
-              <Action
-                title="Your feed rules"
-                secondary
-                onPress={() => {
-                  setPanel(null);
-                  navigation.navigate("Feeds");
-                }}
-              />
-              {session?.user.id === item.creator_id && (
-                <Action
-                  title="Edit this creation"
-                  secondary
-                  onPress={() => {
-                    setPanel(null);
-                    navigation.navigate("Composer", { item });
-                  }}
-                />
-              )}
-            </>
+        />
+      )}
+      {panel === "more" && item && (
+        <Sheet title="Make it your own" onClose={() => setPanel(null)}>
+          <Text style={styles.body}>{item.description}</Text>
+          <Action
+            title="Remix this idea"
+            icon={Scissors}
+            onPress={() => setPanel("remix")}
+          />
+          <Action
+            title="Share title"
+            icon={Share2}
+            secondary
+            onPress={() => {
+              void Share.share({
+                message: `${item.title} — ${item.creator} on Ziipa. https://ziipa.com`,
+              }).catch((e) => setError(e.message));
+            }}
+          />
+          <Action
+            title="Details, reporting & safety"
+            secondary
+            onPress={() => {
+              setPanel(null);
+              navigation.navigate("Post", { item });
+            }}
+          />
+          <Action
+            title="Your feed rules"
+            secondary
+            onPress={() => {
+              setPanel(null);
+              navigation.navigate("Feeds");
+            }}
+          />
+          {session?.user.id === item.creator_id && (
+            <Action
+              title="Edit this creation"
+              secondary
+              onPress={() => {
+                setPanel(null);
+                navigation.navigate("Composer", { item });
+              }}
+            />
           )}
-          {panel !== "comments" && !!error && <Notice text={error} error />}
+          {!!error && <Notice text={error} error />}
         </Sheet>
       )}
       {panel === "remix" && item && (
@@ -802,7 +748,11 @@ export function WatchScreen({
       item={item}
       navigation={navigation}
       onCreator={openCreator}
-      creatorScope={fromCreator ? { id: creatorId, category: route.params?.category, items } : undefined}
+      creatorScope={
+        fromCreator
+          ? { id: creatorId, category: route.params?.category, items }
+          : undefined
+      }
     >
       {viewer}
     </DesktopWatchLayout>
@@ -983,7 +933,9 @@ function DesktopWatchLayout({
                     onPress={() =>
                       navigation.navigate("Watch", {
                         itemId: post.id,
-                        category: creatorScope ? creatorScope.category : post.category,
+                        category: creatorScope
+                          ? creatorScope.category
+                          : post.category,
                         ...(creatorScope && { creatorId: creatorScope.id }),
                       })
                     }

@@ -285,7 +285,8 @@ async def delete_account(data: DeleteAccount, user: User = Depends(current_user)
     from admin_services import delete_admin_account_data
     delete_admin_account_data(session, user.id)
     session.execute(delete(ContentReport).where(or_(ContentReport.reporter_id == user.id, ContentReport.target_owner_id == user.id, ContentReport.item_id.in_(item_ids))))
-    session.execute(delete(CreatorComment).where(or_(CreatorComment.owner_id == user.id, CreatorComment.item_id.in_(item_ids))))
+    from comment_services import delete_account_comments
+    delete_account_comments(session, user.id, item_ids)
     session.execute(delete(creator.CreatorDistribution).where(creator.CreatorDistribution.owner_id == user.id))
     session.execute(delete(creator.CreatorConnection).where(creator.CreatorConnection.owner_id == user.id))
     for model in (CreatorItem, CreatorMedia, CreatorFeed, CreatorPreferences, PendingUpload, PolicyAcceptance, AccountState, AccountToken):
