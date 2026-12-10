@@ -198,3 +198,21 @@ test("actual push worker strips private payload text and opens only a fixed orig
     waitUntil: () => assert.fail("Invalid payload must not display"),
   });
 });
+
+
+test("direct-message push is generic and enters the notification center without trusting sender or URLs", async () => {
+  assert.deepEqual(notificationPreferenceInput(true, ["messages"], 1, true).categories, ["messages"]);
+  assert.throws(() => notificationPreferenceInput(true, ["feedback" as any], 1, true));
+  const app = worker("https://ziipa.com/studio/");
+  const pending: Promise<unknown>[] = [];
+  const payload = {kind: "ziipa_notification", category: "messages", route: "Notifications", delivery_id: deliveryId,
+    sender: "Private sender", body: "Private message", peer_id: 99, url: "https://evil.example"};
+  app.events.push({data: {json: () => ({data: payload})}, waitUntil: (promise: Promise<unknown>) => pending.push(promise)});
+  await Promise.all(pending);
+  assert.equal(app.shown.length, 1);
+  assert.doesNotMatch(JSON.stringify(app.shown), /Private sender|Private message|evil|peer_id/);
+  app.events.notificationclick({notification: {data: app.shown[0].options.data, close: () => {}},
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise)});
+  await Promise.all(pending);
+  assert.equal(app.opened[0], "https://ziipa.com/studio/?view=notifications");
+});

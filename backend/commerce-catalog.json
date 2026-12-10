@@ -6,7 +6,7 @@
     {"id":"free","name":"Free","monthly_price_cents":0,"storage_gib":1,"summary":"Create, edit, publish and explore with the existing free allowances."},
     {"id":"creator","name":"Creator","monthly_price_cents":799,"storage_gib":10,"summary":"Proposed: more storage, listing capacity and AI assistance."},
     {"id":"studio","name":"Studio","monthly_price_cents":1999,"storage_gib":50,"summary":"Proposed: larger libraries and expanded creation and automation allowances."},
-    {"id":"storage_2","name":"2 GiB storage","monthly_price_cents":0,"storage_gib":2,"summary":"2 GiB of total media storage."},
+    {"id":"storage_2","name":"2 GiB storage","monthly_price_cents":299,"storage_gib":2,"summary":"2 GiB of total media storage."},
     {"id":"storage_10","name":"10 GB storage","monthly_price_cents":199,"storage_gib":10,"summary":"Proposed storage add-on. The highest storage allowance applies; packages do not stack."},
     {"id":"storage_50","name":"50 GB storage","monthly_price_cents":499,"storage_gib":50,"summary":"Proposed storage add-on. Existing files remain when an allowance expires; new uploads use the current limit."}
   ],

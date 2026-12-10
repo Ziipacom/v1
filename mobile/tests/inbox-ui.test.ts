@@ -46,6 +46,7 @@ function ui(respond: (path: string, body?: any) => unknown = () => [], initialAc
   const mounted = new Map<string, Hooks>();
   const appListeners = new Set<(state: string) => void>();
   const timers = new Map<number, () => void>();
+  let feedbackRequested = false;
   let timerId = 0,
     focused = true;
   const appState = {
@@ -192,6 +193,8 @@ function ui(respond: (path: string, body?: any) => unknown = () => [], initialAc
     const list = walk(
       jsx(exports.CreatorInbox, {
         recipientId: recipient,
+        openFeedback: feedbackRequested,
+        onFeedbackOpened: () => { feedbackRequested = false; },
         onNotifications: notifications,
         onSignIn: signIn,
         onRecipientOpened: recipientOpened,
@@ -254,6 +257,7 @@ function ui(respond: (path: string, body?: any) => unknown = () => [], initialAc
     setAccount(value: number) {
       account = value;
     },
+    openFeedback() { feedbackRequested = true; },
     openRecipient(value: number) {
       recipient = value;
     },
@@ -515,4 +519,15 @@ test("a different signed-in account never inherits an unsent draft", async () =>
   page.openRecipient(2);
   await page.settle();
   assert.equal(page.byLabel("Message").value, "");
+});
+
+
+test("feedback notification opens the existing private feedback panel and consumes its route request", async () => {
+  const page = ui((path) => path === feedbackPath ? { items: [feedback("A saved submission")] } : []);
+  await page.settle();
+  page.openFeedback(); await page.settle();
+  assert.ok(page.texts().includes("A saved submission"));
+  assert.ok(page.byLabel("Your feedback"));
+  assert.ok(page.calls.some((call) => call.path === feedbackPath));
+  assert.equal(page.calls.some((call) => call.body !== undefined), false);
 });

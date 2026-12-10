@@ -395,7 +395,7 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
         }
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {notificationCategories.filter((category) => category !== "comments" || config?.categories.includes(category)).map((category) => (
+        {notificationCategories.filter((category) => (category !== "comments" && category !== "messages") || config?.categories.includes(category)).map((category) => (
           <View
             key={category}
             style={{ flexGrow: 1, flexBasis: "45%", minWidth: 140 }}
@@ -408,7 +408,8 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
                     ? "Recordings & clips"
                     : category === "comments"
                       ? "Comments & replies"
-                      : "Publishing updates"
+                      : category === "messages" ? "Direct messages"
+                        : "Publishing updates"
               }
               checked={categories.includes(category)}
               disabled={busy || !preferences}
@@ -679,7 +680,8 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
               ? "Recording update"
               : delivery.category === "comments"
                 ? "Comment update"
-                : "Publishing update";
+                : delivery.category === "messages" ? "Message update"
+                  : "Publishing update";
         return (
           <View
             key={delivery.id}
@@ -729,7 +731,7 @@ function ScopedNotificationsScreen({ navigation, route }: Props) {
                         ? "Calendar"
                         : delivery.category === "recordings"
                           ? "Recordings"
-                          : delivery.category === "comments"
+                          : ["comments", "messages"].includes(delivery.category)
                             ? "NotificationMessages"
                             : "Campaigns",
                     );

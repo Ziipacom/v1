@@ -141,6 +141,8 @@ def post_feedback(data: FeedbackInput, response: Response,
     session.add(row)
     session.flush()
     result = receipt(row)
+    from activity_services import record_feedback
+    record_feedback(session, row)
     session.commit()
     return result
 
@@ -165,6 +167,8 @@ def record_message_report(session, user, message, body):
                         reported_message_created_at=message.created_at)
     session.add(row)
     session.flush()
+    from activity_services import record_feedback
+    record_feedback(session, row)
     return receipt(row)
 
 
@@ -193,8 +197,10 @@ def review_feedback(feedback_id: uuid.UUID, data: FeedbackDecision,
     row.status = data.status
     row.version += 1
     row.updated_at = admin.now()
-    if data.staff_reply is not None:
+    if data.staff_reply is not None and data.staff_reply != row.staff_reply:
         row.staff_reply = data.staff_reply
+        from activity_services import record_feedback_reply
+        record_feedback_reply(session, row, user.id)
     admin.audit(session, user, 'inbox.feedback.reviewed', 'inbox_feedback', row.id, data.reason, before,
                 {'status': row.status, 'version': row.version, 'has_reply': row.staff_reply is not None})
     result = staff_receipt(row)

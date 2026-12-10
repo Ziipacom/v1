@@ -231,3 +231,14 @@ test("fixed views do not grant permissions or accept route-supplied identity", (
     null,
   );
 });
+
+
+test("notification feedback links preserve only the explicit Inbox/admin feedback destination", () => {
+  for (const [screen, view] of [["Inbox", "messages"], ["Administration", "admin"]] as const) {
+    const search = destinationSearch(screen, {tab: "feedback"});
+    assert.equal(search, `?view=${view}&tab=feedback`);
+    assert.deepEqual(destinationFromSearch(search!), {screen, params: {tab: "feedback"}});
+    assert.equal(destinationFromSearch(`?view=${view}&tab=settings`), null);
+    assert.equal(destinationSearch(screen, {tab: "https://evil.example"}), null);
+  }
+});

@@ -339,7 +339,7 @@ def test_live_two_gib_checkout_lists_exact_platform_plan_and_shares_verified_sto
     catalog = ctx.client.get('/api/services/catalog').json()
     assert catalog['purchase_plan_ids'] == expected
     assert catalog['checkout_environment'] == 'store'
-    assert any(plan['id'] == 'storage_2' for plan in catalog['catalog']['plans'])
+    assert next(plan for plan in catalog['catalog']['plans'] if plan['id'] == 'storage_2')['monthly_price_cents'] == 299
     identities = []
     for product, platform in products.items():
         response = ctx.client.post('/api/services/purchase-context', json={'platform': platform})
@@ -647,7 +647,7 @@ def test_storekit_sandbox_verifies_ios_purchase_for_all_signed_in_clients(ctx, m
     catalog = ctx.client.get('/api/services/catalog').json()
     assert catalog['checkout_environment'] == 'storekit_sandbox'
     assert catalog['available_platforms'] == catalog['restore_platforms'] == ['ios']
-    assert any(plan['id'] == 'storage_2' for plan in catalog['catalog']['plans'])
+    assert next(plan for plan in catalog['catalog']['plans'] if plan['id'] == 'storage_2')['monthly_price_cents'] == 0
     assert catalog['storage']['limit_bytes'] == 1024 ** 3
 
     route = '/api/services/purchase-context'

@@ -26,6 +26,18 @@ def notify():
     notify_workflows()
 
 
+@router.get('/activity')
+def activity(user: User = Depends(current_user), session: Session = Depends(db)):
+    from activity_services import list_activity
+    return list_activity(session, user)
+
+
+@router.post('/activity/{activity_id}/opened', dependencies=[Depends(guard)])
+def open_activity(activity_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
+    from activity_services import open_activity as mark_opened
+    return mark_opened(session, str(activity_id), user)
+
+
 @router.get('/comment-activity')
 def comment_activity(user: User = Depends(current_user), session: Session = Depends(db)):
     from comment_services import list_activity

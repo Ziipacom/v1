@@ -39,9 +39,9 @@ export function useNotificationMessages() {
     openedListeners.add(listener);
     return () => { openedListeners.delete(listener); };
   }, [controller, refresh]);
-  const markOpened = useCallback(async (id: string) => {
+  const markOpened = useCallback(async (id: string, source: "activity" | "comment" = "activity") => {
     if (!identity || !focused || !foreground || !controller.matches(identity)) return false;
-    return controller.markOpened(id);
+    return controller.markOpened(id, source);
   }, [controller, identity, focused, foreground]);
   const unreadNotifications = unreadNotificationsForSnapshot(state);
   return { ...state, unreadNotifications, refresh, markOpened };

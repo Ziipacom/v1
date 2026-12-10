@@ -228,11 +228,15 @@ type InboxDrafts = ReturnType<typeof useInboxDrafts>;
 export function CreatorInbox({
   recipientId,
   onRecipientOpened,
+  openFeedback,
+  onFeedbackOpened,
   onNotifications,
   onSignIn,
 }: {
   recipientId?: number;
   onRecipientOpened?: () => void;
+  openFeedback?: boolean;
+  onFeedbackOpened?: () => void;
   onNotifications: () => void;
   onSignIn: () => void;
 }) {
@@ -252,6 +256,8 @@ export function CreatorInbox({
       ownId={session.user.id}
       recipientId={recipientId}
       onRecipientOpened={onRecipientOpened}
+      openFeedback={openFeedback}
+      onFeedbackOpened={onFeedbackOpened}
       onNotifications={onNotifications}
     />
   );
@@ -324,11 +330,15 @@ function SignedInInbox({
   ownId,
   recipientId,
   onRecipientOpened,
+  openFeedback,
+  onFeedbackOpened,
   onNotifications,
 }: {
   ownId: number;
   recipientId?: number;
   onRecipientOpened?: () => void;
+  openFeedback?: boolean;
+  onFeedbackOpened?: () => void;
   onNotifications: () => void;
 }) {
   const { api } = useZiipa();
@@ -357,6 +367,11 @@ function SignedInInbox({
     setPanel({ kind: "conversation", peerId: recipientId });
     onRecipientOpened?.();
   }, [onRecipientOpened, ownId, recipientId]);
+  useEffect(() => {
+    if (!active || !openFeedback) return;
+    setPanel({ kind: "feedback" });
+    onFeedbackOpened?.();
+  }, [active, openFeedback, onFeedbackOpened]);
 
   return (
     <InboxPage>

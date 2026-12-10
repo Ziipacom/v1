@@ -130,7 +130,7 @@ def lock_participants(session, sender_id, recipient_id):
         session.execute(update(User).where(User.id.in_(ids)).values(id=User.id),
                         execution_options={'synchronize_session': False})
     locked = list(session.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id)
-                                  .with_for_update(key_share=True)))
+                                  .with_for_update()))
     if len(locked) != 2:
         raise HTTPException(404, 'This person is unavailable.')
 
@@ -225,7 +225,12 @@ def send_message(peer_id: PositiveId, data: MessageInput, response: Response,
     session.add(row)
     session.flush()
     receipt = message_receipt(row, quoted_messages(session, [row]))
+    from activity_services import record_message
+    push_queued = record_message(session, row)
     session.commit()
+    if push_queued:
+        from media_workflows import notify_workflows
+        notify_workflows()
     return receipt
 
 
@@ -243,6 +248,8 @@ def mark_read(peer_id: PositiveId, data: ReadInput, response: Response,
         InboxMessage.sender_id == peer_id, InboxMessage.recipient_id == user.id,
         InboxMessage.id <= data.through_id, InboxMessage.read_at.is_(None),
     ).values(read_at=datetime.now(timezone.utc)))
+    from activity_services import mark_message_activity_opened
+    mark_message_activity_opened(session, user.id, peer_id, data.through_id)
     session.commit()
     return {'through_id': data.through_id, 'updated': result.rowcount}
 

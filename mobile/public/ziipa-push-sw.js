@@ -1,5 +1,5 @@
 /* Push-only worker: no caching, media fetching, token storage or background posting. */
-const categories = new Set(["calendar", "recordings", "campaigns", "comments"]);
+const categories = new Set(["calendar", "recordings", "campaigns", "comments", "messages"]);
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 self.addEventListener("push", (event) => {
@@ -25,12 +25,13 @@ self.addEventListener("push", (event) => {
       "Your Ziipa recording workflow has an update. Open Studio to review it.",
     campaigns: "Your Ziipa campaign has an update. Open Studio to review it.",
     comments: "You have new activity in Ziipa.",
+    messages: "You have a new message in Ziipa.",
   };
   event.waitUntil(
     self.registration.showNotification("Ziipa", {
       body: messages[payload.category],
       tag: `ziipa-${payload.delivery_id}`,
-      data: { delivery_id: payload.delivery_id, comment_activity: payload.category === "comments" },
+      data: { delivery_id: payload.delivery_id, activity: true },
       silent: true,
     }),
   );
@@ -39,7 +40,7 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   // The click destination is a fixed same-origin route, never a payload URL.
   const path =
-    event.notification.data?.comment_activity === true
+    event.notification.data?.activity === true || event.notification.data?.comment_activity === true
       ? "/studio/?view=notifications"
       : new URL(self.registration.scope).pathname === "/studio/" ? "/portal" : "/";
   const destination = new URL(path, self.location.origin).href;

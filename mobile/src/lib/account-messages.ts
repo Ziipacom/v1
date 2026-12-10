@@ -1,7 +1,8 @@
 import { notificationCategories, notificationRoot, type PushDelivery } from "./notification-types.ts";
 import type { Category } from "./types.ts";
 
-const activityPath = notificationRoot + "/comment-activity";
+const commentPath = notificationRoot + "/comment-activity";
+const activityPath = notificationRoot + "/activity";
 const activityTitles = {
   comment: "New comment on your creation",
   reply: "New reply to your comment",
@@ -17,16 +18,68 @@ export type CommentActivity = {
 };
 export const commentActivityTitle = (row: CommentActivity) => activityTitles[row.kind];
 
+const notificationTitles = {
+  message: "New message",
+  calendar: "Calendar reminder",
+  recordings: "Recording update",
+  campaigns: "Campaign update",
+  feedback: "New feedback to review",
+  feedback_reply: "Reply to your feedback",
+} as const;
+export type NotificationActivity = {
+  id: string;
+  kind: keyof typeof notificationTitles;
+  created_at: string;
+  opened_at: string | null;
+  peer_id?: number;
+};
+export const notificationActivityTitle = (row: NotificationActivity) => notificationTitles[row.kind];
+export function notificationActivityDestination(row: NotificationActivity) {
+  switch (row.kind) {
+    case "message": return { screen: "Inbox", params: { recipientId: row.peer_id } } as const;
+    case "calendar": return { screen: "Calendar" } as const;
+    case "recordings": return { screen: "Recordings" } as const;
+    case "campaigns": return { screen: "Campaigns" } as const;
+    case "feedback": return { screen: "Administration", params: { tab: "feedback" } } as const;
+    case "feedback_reply": return { screen: "Inbox", params: { tab: "feedback" } } as const;
+  }
+}
+function notificationActivityRow(value: unknown): NotificationActivity {
+  const row = value as Record<string, unknown> | null;
+  if (!row || Array.isArray(row) || typeof row.id !== "string" || !uuid.test(row.id) ||
+      typeof row.kind !== "string" || !Object.hasOwn(notificationTitles, row.kind) ||
+      !timestamp(row.created_at) || (row.opened_at !== null && !timestamp(row.opened_at)) ||
+      (row.kind === "message" && (!Number.isSafeInteger(row.peer_id) || Number(row.peer_id) <= 0)))
+    throw new Error("Notifications could not be loaded. Please refresh.");
+  return { id: row.id, kind: row.kind as NotificationActivity["kind"], created_at: row.created_at,
+    opened_at: row.opened_at, ...(row.kind === "message" ? { peer_id: row.peer_id as number } : {}) };
+}
+export function notificationActivity(value: unknown): NotificationActivity[] {
+  if (!Array.isArray(value) || value.length > 100) throw new Error("Notifications could not be loaded. Please refresh.");
+  const rows = value.map(notificationActivityRow);
+  if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error("Notifications could not be loaded. Please refresh.");
+  return rows;
+}
+
 export type MessagesApi = (path: string, body?: unknown) => Promise<unknown>;
+async function readActivity(api: MessagesApi): Promise<NotificationActivity[]> {
+  const value = await Promise.resolve().then(() => api(activityPath)).catch((cause: unknown) => {
+    // During rolling deployment an older API may not expose this feed yet.
+    if ((cause as { status?: number } | null)?.status === 404) return [];
+    throw cause;
+  });
+  return notificationActivity(value);
+}
+
 export type MessagesSnapshot = {
-  deliveries: readonly PushDelivery[] | null;
+  activity: readonly NotificationActivity[] | null;
   commentActivity: readonly CommentActivity[];
   loading: boolean;
   markingId: string | null;
   error: string;
 };
 export const emptyMessagesSnapshot: MessagesSnapshot = {
-  deliveries: null, commentActivity: [], loading: false, markingId: null, error: "",
+  activity: null, commentActivity: [], loading: false, markingId: null, error: "",
 };
 const accepted = new Set(["provider_accepted", "accepted", "sent"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -41,11 +94,11 @@ export function unreadNotificationCount(rows: readonly PushDelivery[]) {
   return rows.filter(isUnreadNotification).length;
 }
 export function unreadNotificationsForSnapshot(state: MessagesSnapshot): number | null {
-  return state.deliveries === null || !!state.error || state.loading
-    ? null : unreadNotificationCount(state.deliveries) + state.commentActivity.filter((row) => !row.opened_at).length;
+  return state.activity === null || !!state.error || state.loading
+    ? null : state.activity.filter((row) => !row.opened_at).length + state.commentActivity.filter((row) => !row.opened_at).length;
 }
 export function notificationMessageTitle(row: PushDelivery) {
-  return { calendar: "Calendar reminder", recordings: "Recording update", campaigns: "Campaign update", comments: "Comment update" }[row.category];
+  return { calendar: "Calendar reminder", recordings: "Recording update", campaigns: "Campaign update", comments: "Comment update", messages: "New message" }[row.category];
 }
 function activityRow(value: unknown): CommentActivity {
   const row = value as Record<string, unknown> | null;
@@ -62,8 +115,8 @@ function activityRow(value: unknown): CommentActivity {
 }
 
 async function readCommentActivity(api: MessagesApi): Promise<CommentActivity[]> {
-  const value = await Promise.resolve().then(() => api(activityPath)).catch((cause: unknown) => {
-    // Older API deployments still support the original delivery receipts.
+  const value = await Promise.resolve().then(() => api(commentPath)).catch((cause: unknown) => {
+    // Older APIs may not have comment activity; never manufacture an event.
     if ((cause as { status?: number } | null)?.status === 404) return [];
     throw cause;
   });
@@ -142,11 +195,11 @@ export class NotificationMessagesSession {
     const request = Promise.resolve().then(async () => {
       if (!valid()) return;
       try {
-        const [deliveries, commentActivity] = await Promise.all([
-          Promise.resolve(api(`${notificationRoot}/deliveries`)).then(notificationReceipts),
+        const [activity, commentActivity] = await Promise.all([
+          readActivity(api),
           readCommentActivity(api),
         ]);
-        if (valid()) this.put({ deliveries, commentActivity, loading: false, markingId: null, error: "" });
+        if (valid()) this.put({ activity, commentActivity, loading: false, markingId: null, error: "" });
       } catch (cause) {
         if (valid()) this.put({ ...this.state, loading: false,
           error: cause instanceof Error ? cause.message : "Notifications could not be loaded. Please refresh." });
@@ -157,25 +210,28 @@ export class NotificationMessagesSession {
     this.pending = request;
     return request;
   };
-  async markOpened(id: string): Promise<boolean> {
-    const row = this.state.deliveries?.find((delivery) => delivery.id === id);
-    const activity = this.state.commentActivity.find((entry) => entry.id === id);
-    if (!this.identity || !this.api || this.state.markingId ||
-        !(activity ? activity.opened_at === null : row && isUnreadNotification(row))) return false;
+  async markOpened(id: string, source: "activity" | "comment" = "activity"): Promise<boolean> {
+    const row = source === "comment"
+      ? this.state.commentActivity.find((entry) => entry.id === id)
+      : this.state.activity?.find((entry) => entry.id === id);
+    if (!this.identity || !this.api || this.state.markingId || !row || row.opened_at !== null) return false;
     const identity = this.identity, api = this.api, epoch = ++this.epoch;
-    this.pending = null; // A GET begun before this explicit read must not restore an unread badge.
+    this.pending = null;
     this.put({ ...this.state, loading: false, markingId: id, error: "" });
     const valid = () => this.identity === identity && this.epoch === epoch;
     try {
-      const path = activity ? activityPath : `${notificationRoot}/deliveries`;
+      const path = source === "comment" ? commentPath : activityPath;
       const result = await api(`${path}/${id}/opened`, {});
-      const opened = activity ? activityRow(result) : receipt(result);
-      if (opened.id !== id || !opened.opened_at) throw new Error("The read status was not confirmed. Please try again.");
+      const opened = source === "comment" ? activityRow(result) : notificationActivityRow(result);
+      if (opened.id !== id || opened.kind !== row.kind || !opened.opened_at ||
+          ("peer_id" in opened && opened.peer_id !== (row as NotificationActivity).peer_id) ||
+          ("item_id" in opened && opened.item_id !== (row as CommentActivity).item_id))
+        throw new Error("The read status was not confirmed. Please try again.");
       if (!valid()) return false;
-      if ("kind" in opened) {
-        this.put({ ...this.state, commentActivity: this.state.commentActivity.map((value) => value.id === id ? opened : value), markingId: null });
+      if (source === "comment") {
+        this.put({ ...this.state, commentActivity: this.state.commentActivity.map((value) => value.id === id ? opened as CommentActivity : value), markingId: null });
       } else {
-        this.put({ ...this.state, deliveries: this.state.deliveries!.map((value) => value.id === id ? opened : value), markingId: null });
+        this.put({ ...this.state, activity: this.state.activity!.map((value) => value.id === id ? opened as NotificationActivity : value), markingId: null });
       }
       this.changed?.();
       return true;

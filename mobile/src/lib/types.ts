@@ -185,7 +185,7 @@ export type RootStack = {
   Dashboard: undefined;
   Store:
     { tab?: "browse" | "sell" | "services"; sellerId?: number } | undefined;
-  Inbox: { recipientId?: number } | undefined;
+  Inbox: { recipientId?: number; tab?: "feedback" } | undefined;
   NotificationMessages: undefined;
   Feeds: undefined;
   MediaOS:
@@ -235,7 +235,7 @@ export type RootStack = {
       }
     | undefined;
   Settings: undefined;
-  Administration: undefined;
+  Administration: { tab?: "feedback" } | undefined;
   Legal: { kind: "privacy" | "terms" | "community" };
   Moderation: undefined;
 };

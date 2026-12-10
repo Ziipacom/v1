@@ -122,6 +122,11 @@ function project(
       break;
     case "messages":
       personId("recipientId");
+      put("tab", choice(input.tab, ["feedback"]));
+      break;
+    case "admin":
+      // Route selection grants no access; Administration rechecks /admin/me.
+      put("tab", choice(input.tab, ["feedback"]));
       break;
     case "store":
       put("tab", choice(input.tab, ["browse", "sell", "services"]));

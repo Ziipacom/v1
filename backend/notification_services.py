@@ -30,8 +30,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app import Base, User, cache
 
-Category = Literal['calendar', 'recordings', 'campaigns', 'comments']
-CATEGORIES = ('calendar', 'recordings', 'campaigns', 'comments')
+Category = Literal['calendar', 'recordings', 'campaigns', 'comments', 'messages']
+CATEGORIES = ('calendar', 'recordings', 'campaigns', 'comments', 'messages')
 ACTIVE = ('queued', 'retry', 'sending', 'awaiting_receipt')
 MAX_DEVICES = 10
 MAX_QUEUE = 5000
@@ -39,6 +39,7 @@ MAX_OWNER_QUEUE = 200
 LEASE_SECONDS = 90
 KNOWN_WEB_ORIGINS = frozenset(('https://fcm.googleapis.com', 'https://updates.push.services.mozilla.com', 'https://web.push.apple.com'))
 MESSAGES = {
+    'messages': 'You have a new private message. Open Ziipa to review it.',
     'comments': 'You have new activity on a creation. Open Ziipa to review it.',
     'calendar': 'A private reminder is ready. Open Ziipa to review it.',
     'recordings': 'Your private recording or clip is ready. Open Ziipa to review it.',
@@ -266,7 +267,7 @@ class DeviceInput(Input):
 
 class PreferenceInput(Input):
     enabled: StrictBool = False
-    categories: list[Category] = Field(default_factory=list, max_length=4)
+    categories: list[Category] = Field(default_factory=list, max_length=5)
     consent: StrictBool = False
     revision: int = Field(ge=1, strict=True)
 
@@ -301,6 +302,18 @@ class PushDevice(Base):
     revision: Mapped[int] = mapped_column(default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class NotificationActivity(Base):
+    __tablename__ = 'notification_activity'
+    __table_args__ = (UniqueConstraint('owner_id', 'kind', 'source_id', name='uq_notification_activity_source'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    source_id: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class NotificationEvent(Base):
@@ -452,6 +465,9 @@ def enqueue_notification(session, owner_id, category, event_id, expires_at=None)
     a normal preference/config/capacity problem into the core creator operation.
     No historical backfill on later enrollment and no custom message content.
     """
+    from activity_services import record_system
+    if session is not None:
+        record_system(session, owner_id, category, event_id)
     if not config.enabled:
         return {'queued': 0, 'reason': 'disabled'}
     try:
@@ -504,11 +520,14 @@ def payload(row):
 
 def export_notification_data(session, owner_id):
     from comment_services import list_activity
-    return {'comment_activity': list_activity(session, session.get(User, owner_id)), 'preferences': preference_receipt(session.get(NotificationPreference, owner_id)),
+    from activity_services import list_activity as system_activity
+    return {'activity': system_activity(session, session.get(User, owner_id)), 'comment_activity': list_activity(session, session.get(User, owner_id)), 'preferences': preference_receipt(session.get(NotificationPreference, owner_id)),
         'devices': [device_receipt(row) for row in session.scalars(select(PushDevice).where(PushDevice.owner_id == owner_id))],
         'deliveries': [delivery_receipt(row) for row in session.scalars(select(NotificationDelivery).where(NotificationDelivery.owner_id == owner_id).order_by(NotificationDelivery.created_at.desc()).limit(500))]}
 
 
 def delete_notification_data(session, owner_id):
+    from sqlalchemy import or_
+    session.execute(delete(NotificationActivity).where(or_(NotificationActivity.owner_id == owner_id, NotificationActivity.actor_id == owner_id)))
     for model in (NotificationDelivery, NotificationEvent, PushDevice, NotificationPreference):
         session.execute(delete(model).where(model.owner_id == owner_id))

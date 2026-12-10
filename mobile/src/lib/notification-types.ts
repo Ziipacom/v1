@@ -4,6 +4,7 @@ export const notificationCategories = [
   "recordings",
   "campaigns",
   "comments",
+  "messages",
 ] as const;
 export type NotificationCategory = (typeof notificationCategories)[number];
 export type PushConfig = {

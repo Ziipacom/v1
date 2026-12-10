@@ -410,10 +410,15 @@ def status(session, user):
         restore = [platform for platform in PLATFORMS if not (test_mode() or storekit_sandbox_mode())
                    and store_enabled() and store_public_key(platform)]
         checkout_environment = 'store' if checkout else None
-    catalog_data = {**CATALOG, 'plans': [plan for plan in CATALOG['plans']
-                    if storekit or test_store or plan['id'] != TEST_STORAGE_PLAN
-                    or any(TEST_STORAGE_PLAN in plans for plans in purchase_plan_ids.values())
-                    or any(grant['plan'] == TEST_STORAGE_PLAN for grant in grants)]}
+    sandbox = storekit or test_store
+    catalog_plans = [
+        {**plan, 'monthly_price_cents': 0} if sandbox and plan['id'] == TEST_STORAGE_PLAN else plan
+        for plan in CATALOG['plans']
+        if sandbox or plan['id'] != TEST_STORAGE_PLAN
+        or any(TEST_STORAGE_PLAN in plans for plans in purchase_plan_ids.values())
+        or any(grant['plan'] == TEST_STORAGE_PLAN for grant in grants)
+    ]
+    catalog_data = {**CATALOG, 'plans': catalog_plans}
     return {'catalog': catalog_data, 'billing_enabled': linked and can_verify(user.id), 'grants': grants,
             'storage': {'used_bytes': usage(session, user.id), 'limit_bytes': storage_limit(session, user.id, quota.owner_max_bytes)},
             'purchase_requirements': ('Test checkout. No charge.' if storekit or test_store else

@@ -135,11 +135,11 @@ export function AdministrationScreen(props: Props) {
   );
 }
 
-function ScopedAdministration({ navigation }: Props) {
+function ScopedAdministration({ navigation, route }: Props) {
   const { session, guest, api } = useZiipa();
   const focused = useIsFocused();
   const { width } = useWindowDimensions();
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(route.params?.tab === "feedback" ? "feedback" : "overview");
   const [identity, setIdentity] = useState<AdminIdentity | null>(null);
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [users, setUsers] = useState<AdminPage<AdminUser> | null>(null);
@@ -295,6 +295,13 @@ function ScopedAdministration({ navigation }: Props) {
       clearPrivateData,
     ],
   );
+  useEffect(() => {
+    if (!focused || route.params?.tab !== "feedback") return;
+    // load() independently verifies the current role/permission before any queue read.
+    setTab("feedback");
+    setPage(1);
+    navigation.setParams({ tab: undefined });
+  }, [focused, navigation, route.params?.tab]);
   useEffect(() => {
     if (focused) void load();
   }, [focused, load]);

@@ -265,6 +265,10 @@ def current_permission(session, row):
         if device and device.status == 'active':
             service.revoke_device(session, device)
         return device, 'revoked'
+    if row.category in ('messages', 'calendar', 'recordings', 'campaigns'):
+        from activity_services import push_visible
+        if not push_visible(session, row):
+            return device, 'revoked'
     if row.category == 'comments':
         from comment_services import push_activity_visible
         if not push_activity_visible(session, row):
