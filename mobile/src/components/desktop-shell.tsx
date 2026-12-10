@@ -329,7 +329,7 @@ export function DesktopShell({
   };
   const osLinks: NavItem[] = [
     {
-      label: "Agent OS",
+      label: "Work OS",
       Icon: Bot,
       name: "MediaOS",
       active: route.name === "MediaOS" && isAgentOSTab(params.tab),

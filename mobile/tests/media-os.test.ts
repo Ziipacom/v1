@@ -87,7 +87,7 @@ test("repeated goal step titles preserve distinct identity and progress", () => 
   assert.throws(() => goalStepsFromText("a".repeat(141)));
 });
 
-test("the compact workspace menu fits every tab and opens Insights", () => {
+test("Media OS opens section content from home and closes it without leaving the workspace", () => {
   type UIElement = { type: string | Function; props: Record<string, any> };
   const jsx = (type: UIElement["type"], props: UIElement["props"]) => ({
     type,
@@ -100,6 +100,10 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
         ? [value, ...walk(value.props.children)]
         : [];
   const hooks: any[] = [];
+  const effects: { run: () => unknown; dependencies: unknown[] }[] = [];
+  let focused = true;
+  let owner = "fixture";
+  let dictationEnabled = false;
   let cursor = 0;
   const react = {
     useState(initial: any) {
@@ -117,7 +121,8 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
       return (hooks[cursor++] ||= { current: initial });
     },
     useCallback: (fn: Function) => fn,
-    useEffect: () => {},
+    useEffect: (run: () => unknown, dependencies: unknown[]) =>
+      effects.push({ run, dependencies }),
   };
   const navigations: string[] = [];
   const mocks: Record<string, any> = {
@@ -126,7 +131,7 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
     "react-native-safe-area-context": {
       useSafeAreaInsets: () => ({ bottom: 24 }),
     },
-    "@react-navigation/native": { useIsFocused: () => true },
+    "@react-navigation/native": { useIsFocused: () => focused },
     "../components/desktop-layout": {
       useDesktopLayout: () => ({ desktop: false, contentWidth: 320 }),
     },
@@ -134,10 +139,13 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
     "../lib/media-os-types": mediaOS,
     "../lib/automation-chat": { createAutomationChatController: () => ({}) },
     "../lib/automation-dictation": {
-      useAutomationDictation: () => ({ cancel() {} }),
+      useAutomationDictation: (props: { enabled: boolean }) => {
+        dictationEnabled = props.enabled;
+        return { cancel() {} };
+      },
     },
     "../provider": {
-      useZiipa: () => ({ session: { access_token: "fixture" } }),
+      useZiipa: () => ({ session: owner ? { access_token: owner } : null }),
     },
     "../theme": { color: {}, font: {}, styles: {} },
   };
@@ -157,80 +165,126 @@ test("the compact workspace menu fits every tab and opens Insights", () => {
     exports,
     (name: string) => mocks[name] ?? elements,
   );
+  const route: { params: { tab?: string; prompt?: string } } = { params: {} };
+  const navigation = {
+    navigate: (name: string) => navigations.push(name),
+    setParams: (params: typeof route.params) =>
+      Object.assign(route.params, params),
+  };
   const render = () => {
     cursor = 0;
-    return walk(
-      exports.MediaOSScreen({
-        route: {},
-        navigation: { navigate: (name: string) => navigations.push(name) },
-      }),
-    );
+    effects.length = 0;
+    return walk(exports.MediaOSScreen({ route, navigation }));
   };
-  const open = () =>
-    render().find((node) => node.props.testID === "media-os-open-tools")!;
-  assert.equal(open().props.accessibilityState.expanded, false);
-  assert.equal(
-    render().some((node) => node.props.testID === "media-os-tabs"),
-    false,
+  const sheet = () => render().find((node) => node.type === "Sheet");
+  const named = (nodes: UIElement[], name: string) =>
+    nodes.some(
+      (node) => typeof node.type === "function" && node.type.name === name,
+    );
+  const press = (name: string) =>
+    render()
+      .find((node) => node.props.accessibilityLabel === name)!
+      .props.onPress();
+
+  const home = render();
+  assert.equal(sheet(), undefined);
+  assert.equal(dictationEnabled, true);
+  assert.ok(named(home, "WorkspaceSnapshot"));
+  assert.equal(named(home, "Overview"), false);
+  assert.ok(
+    home.some((node) => node.props.testID === "media-os-automate-actions"),
   );
   assert.ok(
-    render().some(
-      (node) =>
-        typeof node.type === "function" && node.type.name === "Overview",
-    ),
+    home.some((node) => node.props.testID === "media-os-automation-chat"),
   );
-
-  open().props.onPress();
-  const shown = render();
-  const sheet = shown.find((node) => node.type === "Sheet")!;
-  const tabRow = walk(sheet.props.children).find(
-    (node) => node.props.testID === "media-os-tabs",
-  )!;
-  const buttons: UIElement[] = tabRow.props.children;
+  const tabRow = home.find((node) => node.props.testID === "media-os-tabs")!;
   assert.equal(tabRow.type, "ScrollView");
   assert.equal(tabRow.props.horizontal, true);
+  const buttons: UIElement[] = tabRow.props.children;
   assert.deepEqual(
     buttons.map(({ props }) => props.accessibilityLabel),
     ["Overview", "Library", "Work OS", "Insights"],
   );
   assert.ok(
-    buttons.every(({ props }) => props.style.flexShrink === 0 && props.style.minHeight >= 44),
+    buttons.every(
+      ({ props }) =>
+        props.style.flexShrink === 0 && props.style.minHeight >= 44,
+    ),
   );
-  buttons[2].props.onPress();
+
+  const screens = {
+    Overview: "Overview",
+    Library: "LibraryPanel",
+    Insights: "InsightsPanel",
+  };
+  for (const [label, panel] of Object.entries(screens)) {
+    press(label);
+    const opened = sheet()!;
+    assert.equal(opened.props.title, label);
+    assert.equal(dictationEnabled, false);
+    const body = walk(opened.props.children);
+    assert.ok(named(body, panel));
+    assert.ok(!body.some((node) => node.props.testID === "media-os-tabs"));
+    assert.ok(
+      !body.some((node) => node.props.testID === "media-os-automate-actions"),
+    );
+    opened.props.onClose();
+    assert.equal(sheet(), undefined);
+  }
+
+  press("Work OS");
+  assert.equal(sheet()!.props.title, "Work OS");
+  assert.equal(route.params.tab, "Agent");
+  const workTabs = render().find(
+    (node) => node.props.testID === "work-os-menu",
+  )!;
   assert.deepEqual(
-    walk(render().find((node) => node.props.testID === "work-os-menu")!.props.children)
-      .filter((node) => node.props.accessibilityRole === "button")
+    walk(workTabs.props.children)
+      .filter((node) => node.props.accessibilityRole === "tab")
       .map((node) => node.props.accessibilityLabel),
     ["Work OS Agent", "Work OS Memory", "Work OS Assist", "Work OS Tasks"],
   );
-  assert.ok(
-    walk(sheet.props.children).some(
-      (node) => node.props.testID === "media-os-automation-chat",
-    ),
-  );
+  press("Work OS Tasks");
+  assert.equal(route.params.tab, "Workflows");
+  assert.ok(named(walk(sheet()!.props.children), "WorkflowsPanel"));
+  effects.find((effect) => effect.dependencies[0] === "Workflows")!.run();
+  sheet()!.props.onClose();
+  press("Work OS");
+  assert.equal(route.params.tab, "Workflows");
+  sheet()!.props.onClose();
+  assert.deepEqual(navigations, []);
 
-  sheet.props.onClose();
-  assert.equal(open().props.accessibilityState.expanded, false);
-  open().props.onPress();
-
-  render()
-    .find((node) => node.props.accessibilityLabel === "Insights")!
-    .props.onPress();
-  assert.equal(open().props.accessibilityHint, "Current section Insights");
-  assert.equal(open().props.accessibilityState.expanded, false);
-  assert.ok(
-    render().some(
-      (node) =>
-        typeof node.type === "function" && node.type.name === "InsightsPanel",
-    ),
-  );
-
-  open().props.onPress();
+  press("Notifications & devices");
   render()
     .find(
-      (node) => node.props.accessibilityLabel === "Notifications & devices",
+      (node) =>
+        typeof node.type === "function" &&
+        node.type.name === "WorkspaceSnapshot",
     )!
-    .props.onPress();
-  assert.deepEqual(navigations, ["Notifications"]);
-  assert.equal(open().props.accessibilityState.expanded, false);
+    .props.onCreations();
+  assert.deepEqual(navigations, ["Notifications", "CreatorStudio"]);
+
+  route.params = { tab: "Library" };
+  assert.equal(sheet()!.props.title, "Library");
+  focused = false;
+  assert.equal(sheet(), undefined);
+  effects
+    .find(
+      (effect) =>
+        effect.dependencies[0] === false &&
+        effect.dependencies[1] === navigation,
+    )!
+    .run();
+  focused = true;
+  assert.equal(sheet(), undefined);
+
+  owner = "";
+  route.params = { tab: "Assistant", prompt: "Plan a studio session" };
+  render();
+  effects
+    .find((effect) => effect.dependencies[0] === route.params.prompt)!
+    .run();
+  assert.equal(route.params.prompt, undefined);
+  render();
+  assert.equal(route.params.tab, "Assistant");
 });

@@ -1,6 +1,6 @@
 import { HelpLabel } from "../components/help-label";
 import { sectionHelp } from "../lib/field-help";
-import { agentOSSections, isAgentOSTab } from "../lib/agent-os-navigation";
+import { agentOSSections } from "../lib/agent-os-navigation";
 import {
   Children,
   isValidElement,
@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
+  ArrowLeft,
   Bell,
   Brain,
   CalendarClock,
@@ -102,38 +103,8 @@ type Mutate = (
   body?: unknown,
 ) => Promise<boolean>;
 type WorkspaceTab = MediaOSTab | "Agent";
+type WorkTab = (typeof agentOSSections)[number]["tab"];
 const tabs = ["Overview", "Library", "Work OS", "Insights"] as const;
-const desktopTitles: Record<WorkspaceTab, { title: string; detail: string }> = {
-  Overview: {
-    title: "Workspace",
-    detail: "Projects, goals and the work ahead.",
-  },
-  Library: {
-    title: "Personal library",
-    detail: "Organize owned media, originals and usage rights.",
-  },
-  Memory: {
-    title: "Memory",
-    detail: "Review exactly what Ziipa remembers for you.",
-  },
-  Assistant: {
-    title: "Assist",
-    detail: "Plan in conversation. Review changes before they run.",
-  },
-  Agent: {
-    title: "Agent",
-    detail: "Private tasks, permissions and progress.",
-  },
-  Workflows: {
-    title: "Tasks",
-    detail: "Schedule work and follow its progress.",
-  },
-  Insights: {
-    title: "Insights & economics",
-    detail: "Your activity, income and expenses.",
-  },
-};
-
 function WorkspaceColumns({
   main,
   aside,
@@ -395,6 +366,93 @@ function Remove({
   );
 }
 
+function WorkspaceSnapshot({
+  workspace,
+  openSection,
+  onCreations,
+  onRefresh,
+  refreshDisabled,
+}: {
+  workspace: Workspace;
+  openSection: (tab: WorkspaceTab) => void;
+  onCreations: () => void;
+  onRefresh: () => void;
+  refreshDisabled: boolean;
+}) {
+  const { desktop } = useDesktopLayout();
+  return (
+    <Block
+      title={desktop ? "Workspace snapshot" : "A home for your creative life"}
+    >
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+        {[
+          ["Projects", workspace.projects.length],
+          ["Creations", workspace.library.items?.length || 0],
+          ["Goals", workspace.goals.length],
+          [
+            "Active workflows",
+            workspace.workflows.filter((w) => w.enabled).length,
+          ],
+        ].map(([label, count]) => {
+          const tile = (
+            <>
+              <Text style={[styles.heading, { color: color.lime }]}>
+                {count}
+              </Text>
+              <Text style={styles.small}>{label}</Text>
+            </>
+          );
+          const style = {
+            minWidth: 115,
+            padding: 16,
+            borderRadius: 17,
+            backgroundColor: color.bg,
+            flex: 1,
+          };
+          return label === "Creations" ? (
+            <Pressable
+              key={label}
+              accessibilityRole="button"
+              accessibilityLabel={`Manage creations, ${count} creations`}
+              onPress={onCreations}
+              style={style}
+            >
+              {tile}
+            </Pressable>
+          ) : (
+            <View key={label} style={style}>
+              {tile}
+            </View>
+          );
+        })}
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Pill title="Organize library" onPress={() => openSection("Library")} />
+        <Pill title="Ask Ziipa" onPress={() => openSection("Assistant")} />
+        <Pill title="Your memory" onPress={() => openSection("Memory")} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Refresh workspace"
+          accessibilityState={{ disabled: refreshDisabled }}
+          disabled={refreshDisabled}
+          onPress={onRefresh}
+          style={{
+            minWidth: 44,
+            minHeight: 44,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <RefreshCw
+            color={refreshDisabled ? color.muted : color.lime}
+            size={17}
+          />
+        </Pressable>
+      </View>
+    </Block>
+  );
+}
+
 export function MediaOSScreen({
   navigation,
   route,
@@ -403,9 +461,9 @@ export function MediaOSScreen({
   const { desktop } = useDesktopLayout();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState<WorkspaceTab>(route.params?.tab || "Overview");
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const [workMenuOpen, setWorkMenuOpen] = useState(false);
+  const section = route.params?.tab;
+  const tab = section ?? "Overview";
+  const lastWorkTab = useRef<WorkTab>("Agent");
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -471,17 +529,17 @@ export function MediaOSScreen({
     updateAssistant(() => ({ error: message }));
   const chatController = useRef(createAutomationChatController()).current;
   const chatIdentity = useRef({});
-  const contentScroll = useRef<ScrollView>(null);
+  const sectionScroll = useRef<ScrollView>(null);
+  const scrollSectionToTop = useCallback(() => {
+    sectionScroll.current?.scrollTo({ y: 0, animated: false });
+  }, []);
   useEffect(() => {
-    if (!focused) {
-      setToolsOpen(false);
-      setWorkMenuOpen(false);
-    }
-  }, [focused]);
+    if (!focused && section) navigation.setParams({ tab: undefined });
+  }, [focused, navigation, section]);
   const mutationLock = useRef(false);
   const dictation = useAutomationDictation({
     owner: session?.access_token,
-    enabled: focused && toolsOpen && !!session && !assistantBusy && !busy,
+    enabled: focused && !section && !!session && !assistantBusy && !busy,
     value: assistantDraft,
     onChange: setAssistantDraft,
     maxLength: 3000,
@@ -661,17 +719,15 @@ export function MediaOSScreen({
     void load();
   }, [load]);
   useEffect(() => {
-    if (route.params?.tab) setTab(route.params.tab);
-  }, [route.params?.tab]);
+    const workTab = agentOSSections.find((entry) => entry.tab === section)?.tab;
+    if (workTab) lastWorkTab.current = workTab;
+    scrollSectionToTop();
+  }, [section, scrollSectionToTop]);
   useEffect(() => {
     if (!route.params?.prompt) return;
     setAssistantDraft(route.params.prompt.slice(0, 3000));
-    setTab("Assistant");
-    navigation.setParams({ prompt: undefined });
-  }, [route.params?.prompt]);
-  useEffect(() => {
-    contentScroll.current?.scrollTo({ y: 0, animated: false });
-  }, [tab]);
+    navigation.setParams({ tab: "Assistant", prompt: undefined });
+  }, [route.params?.prompt, navigation, setAssistantDraft]);
   const mutate: Mutate = async (path, method, body) => {
     const token = owner.current;
     if (mutationLock.current) return false;
@@ -698,16 +754,14 @@ export function MediaOSScreen({
       }
     }
   };
-  const closeTools = () => {
+  const closeSection = () => {
     dictation.cancel();
-    setWorkMenuOpen(false);
-    setToolsOpen(false);
+    navigation.setParams({ tab: undefined });
   };
-  const selectToolTab = (next: WorkspaceTab) => {
+  const openSection = (next: WorkspaceTab) => {
+    dictation.cancel();
     setNotice("");
-    closeTools();
-    setTab(next);
-    if (desktop) navigation.setParams({ tab: next });
+    navigation.setParams({ tab: next });
   };
 
   const sendAssistantMessage = (projectId: string | null = null) => {
@@ -725,7 +779,7 @@ export function MediaOSScreen({
         owner.current === token && chatIdentity.current === identity,
       post: (body) =>
         api<AssistantReply>("/api/os/assistant/messages", "POST", body),
-      open: () => selectToolTab("Assistant"),
+      open: () => openSection("Assistant"),
       busy: setAssistantSending,
       error: setAssistantError,
       accepted: () =>
@@ -734,587 +788,499 @@ export function MediaOSScreen({
     });
   };
   const openItem = (item: Item) => navigation.navigate("Composer", { item });
-  const activeSection =
-    agentOSSections.find((section) => section.tab === tab)?.label ?? tab;
-  return (
-    <View style={styles.screen}>
-      {desktop ? (
-        <View
-          style={{
-            paddingHorizontal: 24,
-            paddingTop: 22,
-            paddingBottom: 14,
-            gap: 7,
-          }}
-        >
-          <View style={styles.between}>
-            <Text
-              accessibilityRole="header"
-              style={[styles.heading, { fontSize: 24 }]}
-            >
-              {desktopTitles[tab].title}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Refresh workspace"
-              disabled={busy || loading || !session}
-              onPress={() => void load()}
-              style={{ padding: 8 }}
-            >
-              <RefreshCw color={color.lime} size={18} />
-            </Pressable>
-          </View>
-          <Text style={styles.small}>{desktopTitles[tab].detail}</Text>
+  const workSection = agentOSSections.find((entry) => entry.tab === section);
+  const status = session ? (
+    <>
+      {loading ? (
+        <View style={[styles.row, { padding: 12 }]}>
+          <ActivityIndicator color={color.lime} />
+          <Text style={styles.small}>Refreshing your workspace…</Text>
         </View>
       ) : null}
+      {error || assistantError ? (
+        <Notice
+          error
+          text={[error, assistantError].filter(Boolean).join("\n")}
+        />
+      ) : null}
+      {notice ? <Notice text={notice} /> : null}
+    </>
+  ) : null;
+  const signIn = (
+    <Block title="Your workspace">
+      <Action title="Sign in" onPress={() => navigation.navigate("Login")} />
+      <Action
+        secondary
+        title="Explore Creator Studio"
+        onPress={() => navigation.navigate("Studio")}
+      />
+    </Block>
+  );
+  return (
+    <View style={styles.screen}>
       <ScrollView
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
-        ref={contentScroll}
         showsVerticalScrollIndicator={false}
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingHorizontal: desktop ? 24 : 18,
-          paddingTop: 12,
-          paddingBottom: 24,
-          gap: 18,
+          paddingTop: desktop ? 22 : 12,
+          paddingBottom: Math.max(insets.bottom, 24),
+          gap: 14,
           width: "100%",
           maxWidth: desktop ? 1440 : 980,
           alignSelf: "center",
         }}
       >
-        {!session ? (
-          <>
-            <Block
-              title="Make Ziipa yours"
-              subtitle="Your workspace stays empty until you add your own media and memories."
+        {desktop ? (
+          <Text
+            accessibilityRole="header"
+            style={[styles.heading, { fontSize: 24 }]}
+          >
+            Your Media OS
+          </Text>
+        ) : null}
+        <View
+          accessibilityRole="toolbar"
+          accessibilityLabel="Automate tools"
+          testID="media-os-automate-actions"
+          style={{ flexDirection: "row", gap: 6 }}
+        >
+          {[
+            {
+              label: "Campaigns",
+              description: "Campaigns · create, review and distribute",
+              icon: Megaphone,
+              onPress: () => navigation.navigate("Campaigns"),
+            },
+            {
+              label: "Calendar",
+              description: "Calendar · schedules and stream preflight",
+              icon: CalendarClock,
+              onPress: () => navigation.navigate("Calendar"),
+            },
+            {
+              label: "Recordings",
+              description: "Recordings · private VODs and clips",
+              icon: Clapperboard,
+              onPress: () => navigation.navigate("Recordings"),
+            },
+            ...(session
+              ? [
+                  {
+                    label: "Updates",
+                    description: "Notifications & devices",
+                    icon: Bell,
+                    onPress: () => navigation.navigate("Notifications"),
+                  },
+                ]
+              : []),
+          ].map(({ label, description, icon: Icon, onPress }) => (
+            <Pressable
+              key={label}
+              accessibilityRole="button"
+              accessibilityLabel={description}
+              onPress={onPress}
+              style={({ pressed }) => ({
+                flex: 1,
+                minWidth: 0,
+                minHeight: 60,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 5,
+                paddingHorizontal: 3,
+                paddingVertical: 8,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: color.border,
+                backgroundColor: color.panel,
+                opacity: pressed ? 0.7 : 1,
+              })}
             >
-              <Action
-                title="Sign in to your workspace"
-                onPress={() => navigation.navigate("Login")}
-              />
-              <Notice text="Organize projects, save creative preferences and plan your next release." />
-            </Block>
-            <Block
-              title={
-                tab === "Assistant"
-                  ? "An assistant that asks before acting"
-                  : `${tab} for your creative life`
-              }
-            >
-              <Text style={styles.body}>
-                {tab === "Library"
-                  ? "Connect original media, drafts, exports and rights to projects. Search the library you own."
-                  : tab === "Memory"
-                    ? "You decide what Ziipa remembers. Inspect, edit or forget every preference."
-                    : tab === "Workflows"
-                      ? "Schedule reminders, rendered exports and supported network sync. Follow every run to a verified result."
-                      : tab === "Insights"
-                        ? "Review your Ziipa activity, income and expenses."
-                        : tab === "Assistant"
-                          ? "Ask to create a project, remember a style, plan a goal or prepare a workflow. Review the proposed change before it runs."
-                          : tab === "Agent"
-                            ? "Give Ziipa a private workspace objective, choose the tools it may use and follow each verified step. Sign in to enable autonomous tasks."
-                            : "Start with a project and a goal, then bring your media and creative workflow together."}
+              <Icon size={20} color={color.text} />
+              <Text
+                style={[
+                  styles.small,
+                  {
+                    fontSize: 11,
+                    lineHeight: 14,
+                    textAlign: "center",
+                    color: color.text,
+                  },
+                ]}
+              >
+                {label}
               </Text>
-              <Action
-                secondary
-                title="Explore Creator Studio"
-                onPress={() => navigation.navigate("Studio")}
-              />
-            </Block>
-          </>
-        ) : (
-          <View key={session.access_token} style={{ gap: 18 }}>
-            {loading ? (
-              <View style={[styles.row, { padding: 12 }]}>
-                <ActivityIndicator color={color.lime} />
-                <Text style={styles.small}>Refreshing your workspace…</Text>
-              </View>
-            ) : null}
-            {error || assistantError ? (
-              <Notice
-                error
-                text={[error, assistantError].filter(Boolean).join("\n")}
-              />
-            ) : null}
-            {notice ? <Notice text={notice} /> : null}
-            {tab === "Overview" ? (
-              <Overview
-                workspace={workspace}
-                busy={busy}
-                mutate={mutate}
-                go={setTab}
-              />
-            ) : null}
-            {tab === "Library" ? (
-              <LibraryPanel
-                workspace={workspace}
-                busy={busy}
-                mutate={mutate}
-                openItem={openItem}
-                mint={(item) =>
-                  navigation.navigate("Utility", { kind: "wallet", item })
-                }
-                exports={(id) => navigation.navigate("Exports", { itemId: id })}
-                publish={(id) =>
-                  navigation.navigate("Publishing", { itemId: id })
-                }
-                create={() => navigation.navigate("Composer")}
-                networks={() =>
-                  navigation.navigate("Connections", { tab: "accounts" })
-                }
-                useUpload={(upload) =>
-                  navigation.navigate("Composer", {
-                    upload,
-                    category: upload.content_type.startsWith("audio/")
-                      ? "music"
-                      : "video",
-                  })
-                }
-              />
-            ) : null}
-            {tab === "Memory" ? (
-              <MemoryPanel
-                memories={workspace.memories}
-                busy={busy}
-                mutate={mutate}
-              />
-            ) : null}
-            {tab === "Assistant" ? (
-              <AssistantPanel
-                workspace={workspace}
-                busy={busy || assistantSending}
-                message={assistantDraft}
-                setMessage={(message) => {
-                  dictation.cancel();
-                  setAssistantDraft(message);
-                }}
-                chatSending={assistantSending}
-                approving={assistantApproving}
-                setApproving={setAssistantApproving}
-                isCurrentAccount={() => owner.current === session?.access_token}
-                sendMessage={sendAssistantMessage}
-                api={api}
-                mutate={mutate}
-                refresh={load}
-                report={setError}
-                connected={() => navigation.navigate("Connections")}
-                publish={() => navigation.navigate("Publishing")}
-                openResult={(result) => {
-                  const itemId =
-                    typeof result.item_id === "string"
-                      ? result.item_id
-                      : typeof result.itemId === "string"
-                        ? result.itemId
-                        : undefined;
-                  if (result.screen === "Composer")
-                    navigation.navigate("Composer");
-                  else if (result.screen === "Exports" && itemId)
-                    navigation.navigate("Exports", { itemId });
-                  else if (result.screen === "Exports" || result.job_id) {
-                    setTab("Library");
-                    setNotice(
-                      "Choose a creation to review its rendered exports.",
-                    );
-                  } else if (result.screen === "Networks")
-                    navigation.navigate("Connections");
-                  else if (result.screen === "Publishing")
-                    navigation.navigate("Publishing", { itemId });
-                }}
-              />
-            ) : null}
-            {tab === "Workflows" ? (
-              <WorkflowsPanel
-                workspace={workspace}
-                busy={busy}
-                mutate={mutate}
-                connect={() => navigation.navigate("Connections")}
-              />
-            ) : null}
-            {tab === "Agent" ? (
-              <AgentTasks
-                api={api}
-                projects={workspace.projects}
-                permissions={() => setTab("Assistant")}
-              />
-            ) : null}
-            {tab === "Insights" ? (
-              <InsightsPanel
-                workspace={workspace}
-                busy={busy}
-                mutate={mutate}
-              />
-            ) : null}
-          </View>
-        )}
-      </ScrollView>
-      <View
-        style={{
-          alignItems: "center",
-          paddingHorizontal: 16,
-          paddingTop: 6,
-          paddingBottom: desktop ? 10 : Math.max(insets.bottom, 10),
-        }}
-      >
-        <Pressable
-          testID="media-os-open-tools"
-          accessibilityRole="button"
-          accessibilityLabel="Open Media OS menu"
-          accessibilityHint={`Current section ${activeSection}`}
-          accessibilityState={{ expanded: toolsOpen }}
-          onPress={() => setToolsOpen(true)}
-          style={({ pressed }) => ({
-            minHeight: 44,
+            </Pressable>
+          ))}
+        </View>
+        <View
+          testID="media-os-automation-chat"
+          style={{
+            minHeight: 52,
             flexDirection: "row",
             alignItems: "center",
-            gap: 9,
-            paddingHorizontal: 15,
-            borderRadius: 22,
+            gap: 5,
+            padding: 4,
+            borderRadius: 28,
             borderWidth: 1,
             borderColor: color.border,
             backgroundColor: color.panel,
-            opacity: pressed ? 0.75 : 1,
-          })}
+          }}
         >
-          <Text style={styles.label}>Workspace menu</Text>
-          <Text style={styles.small}>{activeSection}</Text>
-          <ChevronUp size={17} color={color.text} />
-        </Pressable>
-      </View>
-      {toolsOpen ? (
-        <Sheet title="Media OS menu" onClose={closeTools} maxWidth={640}>
-          <View
-            accessibilityRole="toolbar"
-            accessibilityLabel="Automate tools"
-            testID="media-os-automate-actions"
-            style={{ flexDirection: "row", gap: 6 }}
-          >
-            {[
-              {
-                label: "Campaigns",
-                description: "Campaigns · create, review and distribute",
-                icon: Megaphone,
-                onPress: () => navigation.navigate("Campaigns"),
-              },
-              {
-                label: "Calendar",
-                description: "Calendar · schedules and stream preflight",
-                icon: CalendarClock,
-                onPress: () => navigation.navigate("Calendar"),
-              },
-              {
-                label: "Recordings",
-                description: "Recordings · private VODs and clips",
-                icon: Clapperboard,
-                onPress: () => navigation.navigate("Recordings"),
-              },
-              ...(session
-                ? [
-                    {
-                      label: "Updates",
-                      description: "Notifications & devices",
-                      icon: Bell,
-                      onPress: () => navigation.navigate("Notifications"),
-                    },
-                  ]
-                : []),
-            ].map(({ label, description, icon: Icon, onPress }) => (
-              <Pressable
-                key={label}
-                accessibilityRole="button"
-                accessibilityLabel={description}
-                onPress={() => {
-                  closeTools();
-                  onPress();
-                }}
-                style={({ pressed }) => ({
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 60,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
-                  paddingHorizontal: 3,
-                  paddingVertical: 8,
-                  borderRadius: 14,
-                  borderWidth: 1,
-                  borderColor: color.border,
-                  backgroundColor: color.panel,
-                  opacity: pressed ? 0.7 : 1,
-                })}
-              >
-                <Icon size={20} color={color.text} />
-                <Text
-                  style={[
-                    styles.small,
-                    {
-                      fontSize: 11,
-                      lineHeight: 14,
-                      textAlign: "center",
-                      color: color.text,
-                    },
-                  ]}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <View
-            testID="media-os-automation-chat"
-            style={{
-              minHeight: 52,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              padding: 4,
-              borderRadius: 28,
-              borderWidth: 1,
-              borderColor: color.border,
-              backgroundColor: color.panel,
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                assistantDraft.trim()
-                  ? "Send to Ziipa AI"
-                  : "Open Ziipa AI chat"
-              }
-              accessibilityState={{
-                disabled:
-                  !session ||
-                  busy ||
-                  assistantBusy ||
-                  dictation.listening ||
-                  dictation.pending,
-                busy: assistantSending,
-              }}
-              disabled={
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              assistantDraft.trim() ? "Send to Ziipa AI" : "Open Ziipa AI chat"
+            }
+            accessibilityState={{
+              disabled:
                 !session ||
                 busy ||
                 assistantBusy ||
                 dictation.listening ||
-                dictation.pending
-              }
-              onPress={() => {
-                if (assistantDraft.trim()) void sendAssistantMessage();
-                else selectToolTab("Assistant");
-              }}
-              style={({ pressed }) => ({
-                width: 44,
-                height: 44,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 24,
-                backgroundColor: color.purple,
-                opacity: pressed ? 0.7 : !session || busy ? 0.5 : 1,
-              })}
-            >
-              {assistantSending ? (
-                <ActivityIndicator color="white" size="small" />
-              ) : (
-                <Sparkles size={20} color="white" />
-              )}
-            </Pressable>
-            <TextInput
-              accessibilityLabel="Ask Ziipa to Automate"
-              placeholder="Ask Ziipa to Automate..."
-              placeholderTextColor={color.faint}
-              value={assistantDraft}
-              editable={!!session && !busy && !assistantBusy}
-              onChangeText={(text) => {
-                dictation.cancel();
-                setAssistantDraft(text);
-              }}
-              maxLength={3000}
-              returnKeyType="send"
-              onSubmitEditing={() => {
-                if (dictation.listening) dictation.stop();
-                else void sendAssistantMessage();
-              }}
-              style={[
-                styles.body,
-                {
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 44,
-                  paddingVertical: 8,
-                  fontSize: 13,
-                  color: color.text,
-                },
-              ]}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                dictation.listening ? "Stop voice input" : "Use voice to type"
-              }
-              accessibilityHint="Use your device's speech service, then review the text before sending."
-              accessibilityState={{
-                disabled:
-                  !session || busy || assistantBusy || dictation.pending,
-                busy: dictation.pending,
-                selected: dictation.listening,
-              }}
-              disabled={!session || busy || assistantBusy || dictation.pending}
-              onPress={() => {
-                if (dictation.listening) dictation.stop();
-                else void dictation.start();
-              }}
-              style={({ pressed }) => ({
-                width: 44,
-                height: 44,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed
-                  ? 0.7
-                  : !session || busy || assistantBusy
-                    ? 0.5
-                    : 1,
-              })}
-            >
-              {dictation.pending ? (
-                <ActivityIndicator size="small" color={color.muted} />
-              ) : (
-                <Mic
-                  size={20}
-                  color={dictation.listening ? color.lime : color.text}
-                />
-              )}
-            </Pressable>
-          </View>
-          {dictation.listening ? (
-            <Text accessibilityLiveRegion="polite" style={styles.small}>
-              Listening… tap the microphone to finish.
-            </Text>
-          ) : null}
-          {dictation.error ? (
-            <Text accessibilityRole="alert" style={styles.small}>
-              {dictation.error}
-            </Text>
-          ) : null}
-          <ScrollView
-            testID="media-os-tabs"
-            accessibilityLabel="Workspace sections"
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ flexGrow: 1, gap: 4 }}
+                dictation.pending,
+              busy: assistantSending,
+            }}
+            disabled={
+              !session ||
+              busy ||
+              assistantBusy ||
+              dictation.listening ||
+              dictation.pending
+            }
+            onPress={() => {
+              if (assistantDraft.trim()) void sendAssistantMessage();
+              else openSection("Assistant");
+            }}
+            style={({ pressed }) => ({
+              width: 44,
+              height: 44,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 24,
+              backgroundColor: color.purple,
+              opacity: pressed ? 0.7 : !session || busy ? 0.5 : 1,
+            })}
           >
-            {tabs.map((value) => {
-              const grouped = value === "Work OS";
-              const selected = grouped ? isAgentOSTab(tab) : value === tab;
-              const Chevron = workMenuOpen ? ChevronUp : ChevronDown;
-              return (
-                <Pressable
-                  key={value}
-                  accessibilityRole="button"
-                  accessibilityLabel={value}
-                  aria-controls={grouped && workMenuOpen ? "work-os-menu" : undefined}
-                  accessibilityState={{
-                    expanded: grouped ? workMenuOpen : undefined,
-                    selected,
-                  }}
-                  onPress={() => {
-                    if (value === "Work OS") setWorkMenuOpen((open) => !open);
-                    else selectToolTab(value);
-                  }}
+            {assistantSending ? (
+              <ActivityIndicator color="white" size="small" />
+            ) : (
+              <Sparkles size={20} color="white" />
+            )}
+          </Pressable>
+          <TextInput
+            accessibilityLabel="Ask Ziipa to Automate"
+            placeholder="Ask Ziipa to Automate..."
+            placeholderTextColor={color.faint}
+            value={assistantDraft}
+            editable={!!session && !busy && !assistantBusy}
+            onChangeText={(text) => {
+              dictation.cancel();
+              setAssistantDraft(text);
+            }}
+            maxLength={3000}
+            returnKeyType="send"
+            onSubmitEditing={() => {
+              if (dictation.listening) dictation.stop();
+              else void sendAssistantMessage();
+            }}
+            style={[
+              styles.body,
+              {
+                flex: 1,
+                minWidth: 0,
+                minHeight: 44,
+                paddingVertical: 8,
+                fontSize: 13,
+                color: color.text,
+              },
+            ]}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              dictation.listening ? "Stop voice input" : "Use voice to type"
+            }
+            accessibilityHint="Use your device's speech service, then review the text before sending."
+            accessibilityState={{
+              disabled: !session || busy || assistantBusy || dictation.pending,
+              busy: dictation.pending,
+              selected: dictation.listening,
+            }}
+            disabled={!session || busy || assistantBusy || dictation.pending}
+            onPress={() => {
+              if (dictation.listening) dictation.stop();
+              else void dictation.start();
+            }}
+            style={({ pressed }) => ({
+              width: 44,
+              height: 44,
+              alignItems: "center",
+              justifyContent: "center",
+              opacity: pressed
+                ? 0.7
+                : !session || busy || assistantBusy
+                  ? 0.5
+                  : 1,
+            })}
+          >
+            {dictation.pending ? (
+              <ActivityIndicator size="small" color={color.muted} />
+            ) : (
+              <Mic
+                size={20}
+                color={dictation.listening ? color.lime : color.text}
+              />
+            )}
+          </Pressable>
+        </View>
+        {dictation.listening ? (
+          <Text accessibilityLiveRegion="polite" style={styles.small}>
+            Listening… tap the microphone to finish.
+          </Text>
+        ) : null}
+        {dictation.error ? (
+          <Text accessibilityRole="alert" style={styles.small}>
+            {dictation.error}
+          </Text>
+        ) : null}
+        <ScrollView
+          testID="media-os-tabs"
+          accessibilityLabel="Workspace sections"
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ flexGrow: 1, gap: 4 }}
+        >
+          {tabs.map((value) => {
+            const grouped = value === "Work OS";
+            const selected = grouped ? !!workSection : value === section;
+            const Chevron = workSection ? ChevronUp : ChevronDown;
+            return (
+              <Pressable
+                key={value}
+                accessibilityRole="button"
+                accessibilityLabel={value}
+                accessibilityState={{ expanded: selected }}
+                onPress={() =>
+                  openSection(grouped ? lastWorkTab.current : value)
+                }
+                style={{
+                  flexGrow: 1,
+                  flexShrink: 0,
+                  minHeight: 44,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 2,
+                  paddingHorizontal: 6,
+                  paddingVertical: 8,
+                  borderRadius: 22,
+                  borderWidth: 1,
+                  borderColor: selected ? color.purple : color.border,
+                  backgroundColor: selected ? color.purple : color.panel,
+                }}
+              >
+                <Text
+                  numberOfLines={1}
                   style={{
-                    flexGrow: 1,
-                    flexShrink: 0,
-                    minHeight: 44,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 2,
-                    paddingHorizontal: 6,
-                    paddingVertical: 8,
-                    borderRadius: desktop ? 7 : 22,
-                    borderWidth: 1,
-                    borderColor: selected ? color.purple : color.border,
-                    backgroundColor: selected ? color.purple : color.panel,
+                    fontFamily: font.medium,
+                    fontSize: 13,
+                    color: selected ? color.onAccent : color.text,
                   }}
                 >
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      fontFamily: font.medium,
-                      fontSize: 13,
-                      color: selected ? color.onAccent : color.text,
-                    }}
-                  >
-                    {value}
-                  </Text>
-                  {grouped ? (
-                    <Chevron size={11} color={selected ? color.onAccent : color.muted} />
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-          {workMenuOpen ? (
+                  {value}
+                </Text>
+                {grouped ? (
+                  <Chevron
+                    size={11}
+                    color={selected ? color.onAccent : color.muted}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        {!section ? status : null}
+        {session ? (
+          <WorkspaceSnapshot
+            workspace={workspace}
+            openSection={openSection}
+            onCreations={() =>
+              navigation.navigate("CreatorStudio", { tab: "library" })
+            }
+            onRefresh={() => void load()}
+            refreshDisabled={busy || loading}
+          />
+        ) : (
+          signIn
+        )}
+      </ScrollView>
+      {focused && section ? (
+        <Sheet
+          title={workSection ? "Work OS" : section}
+          onClose={closeSection}
+          maxWidth={desktop ? 1160 : 640}
+          scrollRef={sectionScroll}
+        >
+          {workSection ? (
             <View
               testID="work-os-menu"
-              nativeID="work-os-menu"
-              style={{
-                padding: 6,
-                borderRadius: 12,
-                borderWidth: 1,
-                borderColor: color.border,
-                backgroundColor: color.panel,
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: 4,
-              }}
+              accessibilityRole="tablist"
+              accessibilityLabel="Work OS sections"
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}
             >
-              {agentOSSections.map((section) => (
+              {agentOSSections.map((entry) => (
                 <Pressable
-                  key={section.tab}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Work OS ${section.label}`}
-                  accessibilityState={{ selected: tab === section.tab }}
-                  onPress={() => selectToolTab(section.tab)}
+                  key={entry.tab}
+                  accessibilityRole="tab"
+                  accessibilityLabel={`Work OS ${entry.label}`}
+                  accessibilityState={{ selected: section === entry.tab }}
+                  onPress={() => openSection(entry.tab)}
                   style={{
-                    flexBasis: "47%",
                     flexGrow: 1,
-                    minHeight: 40,
-                    borderRadius: 8,
+                    minHeight: 44,
                     justifyContent: "center",
-                    paddingHorizontal: 14,
+                    alignItems: "center",
+                    paddingHorizontal: 8,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor:
+                      section === entry.tab ? color.purple : color.border,
                     backgroundColor:
-                      tab === section.tab ? color.purple : "transparent",
+                      section === entry.tab ? color.purple : color.panel,
                   }}
                 >
                   <Text
                     style={{
                       fontFamily: font.medium,
-                      fontSize: 14,
-                      color: tab === section.tab ? color.onAccent : color.text,
+                      color:
+                        section === entry.tab ? color.onAccent : color.text,
                     }}
                   >
-                    {section.label}
+                    {entry.label}
                   </Text>
                 </Pressable>
               ))}
             </View>
           ) : null}
-          {!desktop ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy || loading || !session}
-              accessibilityState={{ disabled: busy || loading || !session }}
-              onPress={() => {
-                closeTools();
-                void load();
-              }}
-              style={[styles.row, { minHeight: 44, gap: 8 }]}
-            >
-              <RefreshCw color={color.lime} size={17} />
-              <Text style={styles.label}>Refresh workspace</Text>
-            </Pressable>
-          ) : null}
+          {session ? (
+            <View key={session.access_token} style={{ gap: 18 }}>
+              {status}
+              {tab === "Overview" ? (
+                <Overview workspace={workspace} busy={busy} mutate={mutate} />
+              ) : null}
+              {tab === "Library" ? (
+                <LibraryPanel
+                  workspace={workspace}
+                  busy={busy}
+                  mutate={mutate}
+                  openItem={openItem}
+                  onDetailChange={scrollSectionToTop}
+                  mint={(item) =>
+                    navigation.navigate("Utility", { kind: "wallet", item })
+                  }
+                  exports={(id) =>
+                    navigation.navigate("Exports", { itemId: id })
+                  }
+                  publish={(id) =>
+                    navigation.navigate("Publishing", { itemId: id })
+                  }
+                  create={() => navigation.navigate("Composer")}
+                  networks={() =>
+                    navigation.navigate("Connections", { tab: "accounts" })
+                  }
+                  useUpload={(upload) =>
+                    navigation.navigate("Composer", {
+                      upload,
+                      category: upload.content_type.startsWith("audio/")
+                        ? "music"
+                        : "video",
+                    })
+                  }
+                />
+              ) : null}
+              {tab === "Memory" ? (
+                <MemoryPanel
+                  memories={workspace.memories}
+                  busy={busy}
+                  mutate={mutate}
+                />
+              ) : null}
+              {tab === "Assistant" ? (
+                <AssistantPanel
+                  workspace={workspace}
+                  busy={busy || assistantSending}
+                  message={assistantDraft}
+                  setMessage={(message) => {
+                    dictation.cancel();
+                    setAssistantDraft(message);
+                  }}
+                  chatSending={assistantSending}
+                  approving={assistantApproving}
+                  setApproving={setAssistantApproving}
+                  isCurrentAccount={() =>
+                    owner.current === session?.access_token
+                  }
+                  sendMessage={sendAssistantMessage}
+                  api={api}
+                  mutate={mutate}
+                  refresh={load}
+                  report={setError}
+                  connected={() => navigation.navigate("Connections")}
+                  publish={() => navigation.navigate("Publishing")}
+                  openResult={(result) => {
+                    const itemId =
+                      typeof result.item_id === "string"
+                        ? result.item_id
+                        : typeof result.itemId === "string"
+                          ? result.itemId
+                          : undefined;
+                    if (result.screen === "Composer")
+                      navigation.navigate("Composer");
+                    else if (result.screen === "Exports" && itemId)
+                      navigation.navigate("Exports", { itemId });
+                    else if (result.screen === "Exports" || result.job_id) {
+                      openSection("Library");
+                      setNotice(
+                        "Choose a creation to review its rendered exports.",
+                      );
+                    } else if (result.screen === "Networks")
+                      navigation.navigate("Connections");
+                    else if (result.screen === "Publishing")
+                      navigation.navigate("Publishing", { itemId });
+                  }}
+                />
+              ) : null}
+              {tab === "Workflows" ? (
+                <WorkflowsPanel
+                  workspace={workspace}
+                  busy={busy}
+                  mutate={mutate}
+                  connect={() => navigation.navigate("Connections")}
+                />
+              ) : null}
+              {tab === "Agent" ? (
+                <AgentTasks
+                  api={api}
+                  projects={workspace.projects}
+                  permissions={() => openSection("Assistant")}
+                  onDetailChange={scrollSectionToTop}
+                />
+              ) : null}
+              {tab === "Insights" ? (
+                <InsightsPanel
+                  workspace={workspace}
+                  busy={busy}
+                  mutate={mutate}
+                />
+              ) : null}
+            </View>
+          ) : (
+            signIn
+          )}
         </Sheet>
       ) : null}
     </View>
@@ -1325,14 +1291,13 @@ function Overview({
   workspace,
   busy,
   mutate,
-  go,
 }: {
   workspace: Workspace;
   busy: boolean;
   mutate: Mutate;
-  go: (tab: MediaOSTab) => void;
 }) {
   const { desktop } = useDesktopLayout();
+  const [activeForm, setActiveForm] = useState<"project" | "goal">("project");
   const [project, setProject] = useState<Project | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -1346,12 +1311,16 @@ function Overview({
   const [stepText, setStepText] = useState("");
   const [validation, setValidation] = useState("");
   const editProject = (value: Project | null) => {
+    setActiveForm("project");
+    setValidation("");
     setProject(value);
     setName(value?.name || "");
     setDescription(value?.description || "");
     setStatus(value?.status || "active");
   };
   const editGoal = (value: Goal | null) => {
+    setActiveForm("goal");
+    setValidation("");
     setGoal(value);
     setGoalTitle(value?.title || "");
     setGoalDescription(value?.description || "");
@@ -1407,42 +1376,6 @@ function Overview({
       setValidation((e as Error).message);
     }
   };
-  const snapshot = (
-    <Block
-      title={desktop ? "Workspace snapshot" : "A home for your creative life"}
-    >
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-        {[
-          ["Projects", workspace.projects.length],
-          ["Creations", workspace.library.items?.length || 0],
-          ["Goals", workspace.goals.length],
-          [
-            "Active workflows",
-            workspace.workflows.filter((w) => w.enabled).length,
-          ],
-        ].map(([label, count]) => (
-          <View
-            key={label}
-            style={{
-              minWidth: 115,
-              padding: 16,
-              borderRadius: 17,
-              backgroundColor: color.bg,
-              flex: 1,
-            }}
-          >
-            <Text style={[styles.heading, { color: color.lime }]}>{count}</Text>
-            <Text style={styles.small}>{label}</Text>
-          </View>
-        ))}
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Pill title="Organize library" onPress={() => go("Library")} />
-        <Pill title="Ask Ziipa" onPress={() => go("Assistant")} />
-        <Pill title="Your memory" onPress={() => go("Memory")} />
-      </View>
-    </Block>
-  );
   const validationNotice = validation ? (
     <Notice text={validation} error />
   ) : null;
@@ -1601,33 +1534,96 @@ function Overview({
       />
     </Block>
   ));
+  const form = (
+    <View style={{ gap: 12 }}>
+      <View
+        accessibilityRole="tablist"
+        accessibilityLabel="Project or goal"
+        style={{
+          flexDirection: "row",
+          width: desktop ? 320 : "100%",
+          maxWidth: "100%",
+          alignSelf: "flex-start",
+          gap: 4,
+          padding: 4,
+          borderWidth: 1,
+          borderColor: color.border,
+          borderRadius: 14,
+          backgroundColor: color.bg,
+        }}
+      >
+        {(
+          [
+            ["project", "Start Project"],
+            ["goal", "Set Goal"],
+          ] as const
+        ).map(([value, title]) => (
+          <Pressable
+            key={value}
+            accessibilityRole="tab"
+            accessibilityLabel={title}
+            accessibilityState={{
+              selected: activeForm === value,
+              disabled: busy,
+            }}
+            disabled={busy}
+            onPress={() => {
+              if (!busy) {
+                setActiveForm(value);
+                setValidation("");
+              }
+            }}
+            style={{
+              flex: 1,
+              minHeight: 44,
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 12,
+              borderRadius: 10,
+              backgroundColor:
+                activeForm === value ? color.purple : "transparent",
+            }}
+          >
+            <Text
+              style={{
+                color: activeForm === value ? color.onAccent : color.text,
+                fontFamily: font.semibold,
+                fontSize: 14,
+              }}
+            >
+              {title}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {validationNotice}
+      <View
+        role="tabpanel"
+        accessibilityLabel={
+          activeForm === "project" ? "Start Project" : "Set Goal"
+        }
+      >
+        {activeForm === "project" ? projectEditor : goalEditor}
+      </View>
+    </View>
+  );
   return desktop ? (
     <View style={{ gap: 20 }}>
-      {snapshot}
-      {validationNotice}
       <WorkspaceColumns
         asideWidth={400}
         main={
           <>
-            {projectEditor}
+            {form}
             {projectList}
           </>
         }
-        aside={
-          <>
-            {goalEditor}
-            {goalList}
-          </>
-        }
+        aside={<>{goalList}</>}
       />
     </View>
   ) : (
     <>
-      {snapshot}
-      {validationNotice}
-      {projectEditor}
+      {form}
       {projectList}
-      {goalEditor}
       {goalList}
     </>
   );
@@ -1644,11 +1640,13 @@ function LibraryPanel({
   create,
   networks,
   useUpload,
+  onDetailChange,
 }: {
   workspace: Workspace;
   busy: boolean;
   mutate: Mutate;
   openItem: (item: Item) => void;
+  onDetailChange: () => void;
   mint: (item: Item) => void;
   exports: (id: string) => void;
   publish: (id: string) => void;
@@ -1683,6 +1681,7 @@ function LibraryPanel({
     setTags(metadata.tags.join(", "));
     setExpiry(metadata.rights.expires_at || "");
     setError("");
+    onDetailChange();
   };
   const items = (workspace.library.items || []).filter((item) => {
     const metadata = item.metadata || item.asset_metadata;
@@ -1833,11 +1832,16 @@ function LibraryPanel({
     </LibrarySection>
   ) : null;
   const metadataEditor = selected ? (
-    <Sheet
-      title="Media details"
-      onClose={() => setSelected(null)}
-      maxWidth={680}
-    >
+    <View style={{ gap: 12 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Back to library"
+        onPress={() => setSelected(null)}
+        style={[styles.row, { minHeight: 44, gap: 8, alignSelf: "flex-start" }]}
+      >
+        <ArrowLeft size={17} color={color.text} />
+        <Text style={styles.label}>Back to library</Text>
+      </Pressable>
       <Block
         title={`Organize ${selected.title}`}
         subtitle="Rights information is your declaration, not independent verification."
@@ -1943,13 +1947,8 @@ function LibraryPanel({
           busy={busy}
           onPress={() => void save()}
         />
-        <Action
-          secondary
-          title="Close media details"
-          onPress={() => setSelected(null)}
-        />
       </Block>
-    </Sheet>
+    </View>
   ) : null;
   const emptyLibrary =
     !items.length && !originals.length ? (
@@ -2050,10 +2049,10 @@ function LibraryPanel({
         onPress={() => setVisibleItems((n) => n + 30)}
       />
     ) : null;
+  if (metadataEditor) return metadataEditor;
   return (
     <View style={{ gap: 16 }}>
       {libraryToolbar}
-      {metadataEditor}
       <LibrarySection title="Created in Ziipa" count={items.length}>
         {workspace.projects.length ? (
           <ProjectPicker

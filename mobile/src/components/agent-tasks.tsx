@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Pressable, Switch, Text, View } from "react-native";
 import {
+  ArrowLeft,
   Bot,
   Check,
   Pause,
@@ -16,7 +17,6 @@ import { useDesktopLayout } from "./desktop-layout";
 import { color, styles, font } from "../theme";
 import { InfoTip } from "./info-tip";
 import { HelpLabel } from "./help-label";
-import { Sheet } from "./floating";
 import { LibrarySection } from "./personal-library";
 import { readableStatus, type Project } from "../lib/media-os-types";
 import {
@@ -53,10 +53,12 @@ export function AgentTasks({
   api,
   projects,
   permissions,
+  onDetailChange,
 }: {
   api: AgentApi;
   projects: Project[];
   permissions: () => void;
+  onDetailChange?: (open: boolean) => void;
 }) {
   const { desktop } = useDesktopLayout();
   const { session } = useZiipa();
@@ -294,6 +296,7 @@ export function AgentTasks({
     selectedId.current = task.id;
     detailGeneration.current++;
     setSelected({ ...task, steps: [] });
+    onDetailChange?.(true);
     setPollRemaining(12);
     setNotice("Task added. Follow its progress and completed steps below.");
     await loadTasks();
@@ -316,6 +319,7 @@ export function AgentTasks({
       ) {
         setSelected(detail);
         setCancelReview(null);
+        onDetailChange?.(true);
       }
     } catch (e) {
       if (
@@ -352,6 +356,15 @@ export function AgentTasks({
           : "Task resumed with your current permissions and remaining limits.",
     );
   }
+
+  const closeDetail = () => {
+    selectedId.current = null;
+    detailGeneration.current++;
+    setSelected(null);
+    setCancelReview(null);
+    setSection("Activity");
+    onDetailChange?.(false);
+  };
 
   const agentReadiness = (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -859,61 +872,72 @@ export function AgentTasks({
       {agentStatus}
       {agentError}
       {agentNotice}
-      <View
-        style={{
-          flexDirection: "row",
-          gap: 6,
-          padding: 4,
-          backgroundColor: color.panel,
-          borderRadius: 12,
-        }}
-      >
-        {(["Tasks", "Activity", "Settings"] as const).map((value) => (
+      {selected ? (
+        <View testID="agent-task-detail" style={{ gap: 14 }}>
           <Pressable
-            key={value}
-            accessibilityRole="tab"
-            aria-selected={section === value}
-            accessibilityState={{ selected: section === value }}
-            onPress={() => setSection(value)}
+            accessibilityRole="button"
+            accessibilityLabel="Back to tasks"
+            onPress={closeDetail}
             style={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 38,
-              borderRadius: 9,
+              alignSelf: "flex-start",
+              flexDirection: "row",
               alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: section === value ? color.purple : "transparent",
+              gap: 7,
+              minHeight: 44,
+              paddingHorizontal: 4,
             }}
           >
-            <Text
-              style={{
-                fontFamily: font.semibold,
-                fontSize: 14,
-                color: section === value ? color.onAccent : color.muted,
-              }}
-            >
-              {value}
-            </Text>
+            <ArrowLeft size={17} color={color.text} />
+            <Text style={[styles.label, { fontSize: 14 }]}>Back to tasks</Text>
           </Pressable>
-        ))}
-      </View>
-      {section === "Tasks" ? taskComposer : null}
-      {section === "Activity" ? taskActivity : null}
-      {section === "Settings" ? policyEditor : null}
-      {selected ? (
-        <Sheet
-          title="Task progress"
-          maxWidth={800}
-          onClose={() => {
-            selectedId.current = null;
-            detailGeneration.current++;
-            setSelected(null);
-            setCancelReview(null);
-          }}
-        >
           {taskReceipts}
-        </Sheet>
-      ) : null}
+        </View>
+      ) : (
+        <>
+          <View
+            style={{
+              flexDirection: "row",
+              gap: 6,
+              padding: 4,
+              backgroundColor: color.panel,
+              borderRadius: 12,
+            }}
+          >
+            {(["Tasks", "Activity", "Settings"] as const).map((value) => (
+              <Pressable
+                key={value}
+                accessibilityRole="tab"
+                aria-selected={section === value}
+                accessibilityState={{ selected: section === value }}
+                onPress={() => setSection(value)}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 38,
+                  borderRadius: 9,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor:
+                    section === value ? color.purple : "transparent",
+                }}
+              >
+                <Text
+                  style={{
+                    fontFamily: font.semibold,
+                    fontSize: 14,
+                    color: section === value ? color.onAccent : color.muted,
+                  }}
+                >
+                  {value}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {section === "Tasks" ? taskComposer : null}
+          {section === "Activity" ? taskActivity : null}
+          {section === "Settings" ? policyEditor : null}
+        </>
+      )}
     </View>
   );
 }
