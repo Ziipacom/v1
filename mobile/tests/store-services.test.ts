@@ -89,6 +89,8 @@ function services(
     storeKit = false,
     liveTwo = false,
     nativeIos = false,
+    nativeAndroid = false,
+    storeReview = false,
     purchaseFails = false,
     purchasePlanIds = undefined as Services["purchase_plan_ids"],
   } = {},
@@ -107,21 +109,25 @@ function services(
   let grants: Services["grants"] = [];
   let limit = gib;
   const openedLinks: string[] = [];
-  const activePlan = sandbox || storeKit || liveTwo ? "storage_2" : plan;
+  const activePlan = sandbox || storeKit || liveTwo || storeReview ? "storage_2" : plan;
   const activeProduct = storeKit
     ? purchaseHelpers.storeKitSandboxProduct
     : sandbox
       ? "sandbox_storage_2"
-      : liveTwo
+      : storeReview && nativeAndroid
+        ? "ziipa_storage_2_live_monthly:monthly"
+      : liveTwo || storeReview
         ? "ziipa_storage_2_live_monthly"
         : product;
   const environment = storeKit
     ? "storekit_sandbox"
     : sandbox
       ? "test_store"
-      : "store";
+      : storeReview
+        ? "store_review"
+        : "store";
   const activeContext: PurchaseContext =
-    sandbox || storeKit || liveTwo || nativeIos
+    sandbox || storeKit || liveTwo || nativeIos || nativeAndroid || storeReview
       ? {
           ...context,
           public_key:
@@ -129,14 +135,16 @@ function services(
               ? "appl_sdk_key"
               : sandbox
                 ? "test_sdk_key"
-                : "rcb_sdk_key",
+                : nativeAndroid
+                  ? "goog_sdk_key"
+                  : "rcb_sdk_key",
           checkout_environment: environment,
           product_plans: { [activeProduct]: activePlan },
         }
       : context;
   const snapshot = (): Services => ({
     catalog:
-      sandbox || storeKit || liveTwo
+      sandbox || storeKit || liveTwo || storeReview
         ? {
             ...catalog,
             plans: [{ ...catalog.plans[0], id: activePlan, storage_gib: 2 }],
@@ -204,7 +212,7 @@ function services(
       },
     },
     "react-native": {
-      Platform: { OS: storeKit || nativeIos ? "ios" : "web" },
+      Platform: { OS: storeKit || nativeIos ? "ios" : nativeAndroid ? "android" : "web" },
       Pressable: "Pressable",
       Linking: {
         openURL: async (url: string) => {
@@ -525,6 +533,56 @@ test("live Apple 2 GiB grants remain manageable without being labeled sandbox", 
   assert.ok(ui.action(/manage subscription/i));
   assert.equal(ui.action(/subscribe ·/i), undefined);
   assert.deepEqual(ui.openedLinks, []);
+});
+
+test("native store reviewers reconcile the exact sandbox receipt and get the upgraded quota", async () => {
+  for (const [platform, store, product] of [
+    ["ios", "app_store", "ziipa_storage_2_live_monthly"],
+    ["android", "play_store", "ziipa_storage_2_live_monthly:monthly"],
+  ] as const) {
+    const ui = services([platform], "submitted", {
+      storeReview: true,
+      nativeIos: platform === "ios",
+      nativeAndroid: platform === "android",
+      purchasePlanIds: { [platform]: ["storage_2"] },
+    });
+    ui.render();
+    await flush();
+    ui.press(/€2,49/);
+    await flush();
+    assert.deepEqual(
+      ui.requests.filter(({ path }) => path === "/api/services/purchase-context"),
+      Array(2).fill({ path: "/api/services/purchase-context", body: { platform } }),
+    );
+    const exact = { ...grant, plan: "storage_2", product, sandbox: true, store };
+    for (const [value, quota] of [
+      [{ ...exact, product: "different_product" }, 2 * gib],
+      [{ ...exact, store: "rc_billing" }, 2 * gib],
+      [{ ...exact, sandbox: false }, 2 * gib],
+      [exact, gib],
+    ] as const) {
+      ui.setVerifiedAccount([value], quota);
+      ui.press(/check purchase status/i);
+      await flush();
+      assert.equal(ui.activated(), false);
+    }
+    ui.setVerifiedAccount([exact], 2 * gib);
+    ui.press(/check purchase status/i);
+    await flush();
+    assert.equal(ui.activated(), true);
+    assert.equal(ui.action(/manage subscription/i), undefined);
+  }
+});
+
+test("web does not open native store reviewer checkout", async () => {
+  const ui = services(["web"], "submitted", {
+    storeReview: true,
+    purchasePlanIds: { web: ["storage_2"] },
+  });
+  ui.render();
+  await flush();
+  assert.equal(ui.providerLoads(), 0);
+  assert.equal(ui.action(/subscribe/i), undefined);
 });
 
 test("explicit server no-sale readiness suppresses even a legacy mapped offer", async () => {

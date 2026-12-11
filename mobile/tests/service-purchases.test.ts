@@ -39,6 +39,30 @@ const testContext: PurchaseContext = {
   checkout_environment: "test_store",
   product_plans: { ...context.product_plans, "storage:monthly": "storage_2" },
 };
+
+test("the native reviewer context cannot be used by web or a sandbox-only build", () => {
+  const review: PurchaseContext = {
+    ...context,
+    checkout_environment: "store_review",
+    product_plans: { "storage:monthly": "storage_2" },
+  };
+  assert.doesNotThrow(() => helpers.requireServiceCheckout(review, false, "android"));
+  assert.throws(() =>
+    helpers.requireServiceCheckout({ ...review, public_key: "rcb_example" }, false, "web"),
+  );
+  assert.throws(() => helpers.requireServiceCheckout(review, true, "android"));
+  assert.throws(() =>
+    helpers.requireServiceCheckout({ ...review, public_key: "appl_example" }, false, "ios", true),
+  );
+  assert.throws(() =>
+    helpers.requireServiceCheckout(
+      { ...review, checkout_environment: "store", public_key: "rcb_sb_example" },
+      false,
+      "web",
+    ),
+  );
+});
+
 const nativeCodes = {
   PURCHASE_CANCELLED_ERROR: "1",
   PRODUCT_ALREADY_PURCHASED_ERROR: "6",

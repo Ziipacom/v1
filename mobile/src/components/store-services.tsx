@@ -8,6 +8,7 @@ import {
   serviceTestStoreEnabled,
 } from "../lib/service-purchase-config";
 import type {
+  CheckoutEnvironment,
   PurchaseContext,
   PurchaseOption,
   Services,
@@ -18,6 +19,7 @@ import {
   serviceOptions,
 } from "../lib/service-purchases";
 import {
+  matchesServiceCheckoutEnvironment,
   serviceCheckoutEnvironment,
   servicePlanAvailable,
   storeKitSandboxProduct,
@@ -41,6 +43,10 @@ const checkoutRequest = {
   ...(serviceStoreKitSandboxEnabled ? { allow_storekit_sandbox: true } : {}),
 };
 const gib = 1024 ** 3;
+type PendingPurchase = {
+  option: PurchaseOption;
+  environment: CheckoutEnvironment;
+};
 
 function verifiedGrants(account: Services) {
   if (
@@ -78,7 +84,7 @@ export function StoreServices({ visible }: { visible: boolean }) {
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<PurchaseOption | null>(null);
+  const [pending, setPending] = useState<PendingPurchase | null>(null);
   const [billingPortalUrl, setBillingPortalUrl] = useState<string | null>(null);
   const sequence = useRef(0);
   const operation = useRef(0);
@@ -124,7 +130,11 @@ export function StoreServices({ visible }: { visible: boolean }) {
           if (
             !platform ||
             purchasesLocked ||
-            result.checkout_environment !== checkoutEnvironment ||
+            !matchesServiceCheckoutEnvironment(
+              result.checkout_environment,
+              checkoutEnvironment,
+              platform,
+            ) ||
             !result.available_platforms.includes(platform) ||
             !result.catalog.plans.some((plan) =>
               servicePlanAvailable(result, platform, plan.id),
@@ -136,7 +146,7 @@ export function StoreServices({ visible }: { visible: boolean }) {
             checkoutRequest,
           );
           if (!current()) return;
-          if (context.checkout_environment !== checkoutEnvironment)
+          if (context.checkout_environment !== result.checkout_environment)
             throw new Error("Billing environment changed");
           const offered = await serviceOptions(context);
           if (current()) {
@@ -165,19 +175,22 @@ export function StoreServices({ visible }: { visible: boolean }) {
   );
 
   async function verifyPurchase(
-    option: PurchaseOption,
+    { option, environment }: PendingPurchase,
     current: () => boolean,
   ) {
     const result = await api<Services>("/api/services/refresh", {});
     if (!current()) return;
     setAccount(result);
+    const reviewStore = platform === "ios" ? "app_store" : "play_store";
     const verified = verifiedGrants(result).some(
-      ({ plan, product, sandbox }) =>
-        plan === option.plan &&
-        product === option.product &&
-        (checkoutEnvironment === "store"
-          ? option.plan !== testStoragePlan || sandbox === false
-          : sandbox === true),
+      ({ plan, product, sandbox, store }) => {
+        if (plan !== option.plan || product !== option.product) return false;
+        if (environment === "store_review")
+          return store === reviewStore && sandbox === true;
+        if (environment === "store")
+          return plan !== testStoragePlan || sandbox === false;
+        return sandbox === true;
+      },
     );
     const plan = result.catalog.plans.find((value) => value.id === option.plan);
     if (
@@ -219,14 +232,15 @@ export function StoreServices({ visible }: { visible: boolean }) {
         )
           throw new Error("Plans changed");
         // An uncertain SDK result must not immediately expose another purchase.
-        setPending(option);
+        const checkout = { option, environment: context.checkout_environment };
+        setPending(checkout);
         const outcome = await option.purchase();
         if (!current()) return;
         if (outcome === "cancelled") {
           setPending(null);
           return;
         }
-        if (outcome === "submitted") await verifyPurchase(option, current);
+        if (outcome === "submitted") await verifyPurchase(checkout, current);
       },
     );
   }
@@ -297,10 +311,13 @@ export function StoreServices({ visible }: { visible: boolean }) {
   const restoreAllowed =
     !purchasesLocked &&
     !!platform &&
-    (checkoutEnvironment === "store"
-      ? account?.checkout_environment == null ||
-        account.checkout_environment === "store"
-      : account?.checkout_environment === checkoutEnvironment) &&
+    ((checkoutEnvironment === "store" &&
+      account?.checkout_environment == null) ||
+      matchesServiceCheckoutEnvironment(
+        account?.checkout_environment,
+        checkoutEnvironment,
+        platform,
+      )) &&
     (account?.restore_platforms ?? account?.available_platforms)?.includes(
       platform,
     );

@@ -30,6 +30,7 @@ TEST_STORE_PRODUCT = 'ziipa_storage_2_monthly'
 TEST_STORE = 'test_store'
 STOREKIT_SANDBOX = 'storekit_sandbox'
 STOREKIT_SANDBOX_PRODUCT = 'ziipa_storage_2_sandbox_monthly'
+STORE_REVIEW = 'store_review'
 CUSTOMER_ID_PREFIX = 'ziipa_'
 STOREKIT_CUSTOMER_ID_PREFIX = 'ziipa-storekit:'
 TEST_ENVIRONMENTS = frozenset({'development', 'test', 'staging'})
@@ -47,6 +48,7 @@ webhooks = APIRouter(prefix='/api/services/webhooks')
 class BillingSettings(BaseSettings):
     enabled: bool = False
     storage_upgrades_enabled: bool = False
+    public_checkout_enabled: bool = False
     allow_sandbox: bool = False
     revenuecat_secret: str = Field(default='', repr=False)
     webhook_authorization: str = Field(default='', repr=False)
@@ -110,7 +112,10 @@ def store_public_key(platform: Platform):
     key = {'ios': config.ios_public_key, 'android': config.android_public_key,
            'web': config.web_public_key}[platform]
     prefix = {'ios': 'appl_', 'android': 'goog_', 'web': 'rcb_'}[platform]
-    return key if key.startswith(prefix) and key != config.revenuecat_secret else ''
+    if (not key.startswith(prefix) or len(key) <= len(prefix) or key != key.strip()
+            or key == config.revenuecat_secret or (platform == 'web' and key.startswith('rcb_sb_'))):
+        return ''
+    return key
 
 
 def webhook_configured():
@@ -195,7 +200,7 @@ def checkout_products(platform: Platform, owner_id: int | None):
             and plan_fits_capacity(plan))
     }
     if not config.store_review_enabled:
-        return products
+        return products if config.public_checkout_enabled else {}
     # An incomplete review configuration must never fall through to public checkout.
     secret = config.revenuecat_secret
     product = config.store_review_products.get(platform)
@@ -431,7 +436,7 @@ def status(session, user):
         checkout = [platform for platform in PLATFORMS if purchase_plan_ids[platform]]
         restore = [platform for platform in PLATFORMS if not (test_mode() or storekit_sandbox_mode())
                    and store_enabled() and store_public_key(platform)]
-        checkout_environment = 'store' if checkout else None
+        checkout_environment = (STORE_REVIEW if config.store_review_enabled else 'store') if checkout else None
     sandbox = storekit or test_store
     catalog_plans = [
         {**plan, 'monthly_price_cents': 0} if sandbox and plan['id'] == TEST_STORAGE_PLAN else plan
@@ -481,7 +486,7 @@ def purchase_context(data: PurchaseRequest, response: Response, user: User = Dep
         key = config.test_store_public_key if test_store_eligible(user.id) else ''
         products = {config.test_store_product_id: TEST_STORAGE_PLAN} if key and purchase else {}
     else:
-        checkout_environment = 'store'
+        checkout_environment = STORE_REVIEW if purchase and config.store_review_enabled else 'store'
         key = store_public_key(data.platform) if store_enabled() else ''
         products = checkout_products(data.platform, user.id) if purchase else {}
     if not key or (purchase and not products):

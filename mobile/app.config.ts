@@ -80,7 +80,7 @@ const photoLibraryPermission =
 const config: ExpoConfig = {
   name: admobTestAds ? "Ziipa Ads QA" : production ? "Ziipa" : "Ziipa Preview",
   slug: "ziipa",
-  version: "1.0.24",
+  version: "1.0.25",
   platforms: playInternal
     ? ["android"]
     : limitedTestflight
@@ -141,7 +141,7 @@ const config: ExpoConfig = {
     allowBackup: false,
     package: production ? identifier : `${identifier}.preview`,
     ...(googleServicesFile ? { googleServicesFile } : {}),
-    versionCode: 28,
+    versionCode: 29,
     adaptiveIcon: {
       foregroundImage: "./assets/brand/ziipa-favicon.png",
       backgroundColor: "#110D1C",

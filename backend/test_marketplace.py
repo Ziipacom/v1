@@ -45,6 +45,7 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(creator, 'storage', lambda: provider)
     monkeypatch.setattr(billing.config, 'enabled', False)
     monkeypatch.setattr(billing.config, 'storage_upgrades_enabled', False)
+    monkeypatch.setattr(billing.config, 'public_checkout_enabled', False)
     monkeypatch.setattr(billing.config, 'allow_sandbox', False)
     monkeypatch.setattr(billing.config, 'revenuecat_secret', '')
     monkeypatch.setattr(billing.config, 'webhook_authorization', '')
@@ -273,6 +274,7 @@ def configure_storage_purchases(monkeypatch):
     for field, value in {
         'enabled': True,
         'storage_upgrades_enabled': True,
+        'public_checkout_enabled': True,
         'revenuecat_secret': 'server-only-test-key',
         'webhook_authorization': 'Bearer ' + 'x' * 40,
         'ios_public_key': 'appl_fixture',
@@ -373,6 +375,7 @@ def configure_store_review(monkeypatch, reviewer):
     configure_live_storage_two(monkeypatch)
     monkeypatch.setattr(core.settings, 'environment', 'production')
     monkeypatch.setattr(billing.config, 'revenuecat_secret', 'sk_review_fixture')
+    monkeypatch.setattr(billing.config, 'public_checkout_enabled', False)
     monkeypatch.setattr(billing.config, 'store_review_enabled', True)
     monkeypatch.setattr(billing.config, 'store_review_user_ids', {reviewer})
     monkeypatch.setattr(billing.config, 'store_review_products', LIVE_REVIEW_PRODUCTS)
@@ -384,7 +387,7 @@ def test_store_review_verifies_exact_native_sandbox_purchase(ctx, monkeypatch, p
     configure_store_review(monkeypatch, reviewer)
     catalog = ctx.client.get('/api/services/catalog').json()
     assert catalog['purchase_plan_ids'] == {'ios': ['storage_2'], 'android': ['storage_2'], 'web': []}
-    assert catalog['checkout_environment'] == 'store'
+    assert catalog['checkout_environment'] == 'store_review'
     assert next(plan for plan in catalog['catalog']['plans'] if plan['id'] == 'storage_2')['monthly_price_cents'] == 299
     route = '/api/services/purchase-context'
     assert ctx.client.post(route, json={'platform': 'web'}).status_code == 503
@@ -392,6 +395,7 @@ def test_store_review_verifies_exact_native_sandbox_purchase(ctx, monkeypatch, p
     response = ctx.client.post(route, json={'platform': platform})
     assert response.status_code == 200
     assert response.json()['product_plans'] == {product: 'storage_2'}
+    assert response.json()['checkout_environment'] == 'store_review'
     identity = response.json()['app_user_id']
     payload = provider_value(product, store=store, is_sandbox=True)
     payload['subscriber']['original_app_user_id'] = identity
@@ -406,6 +410,29 @@ def test_store_review_verifies_exact_native_sandbox_purchase(ctx, monkeypatch, p
     monkeypatch.setattr(billing.config, 'store_review_user_ids', set())
     revoked = ctx.client.get('/api/services/catalog').json()
     assert revoked['storage']['limit_bytes'] == 1024 ** 3 and revoked['grants'] == []
+
+
+def test_configuring_live_provider_does_not_start_public_checkout(ctx, monkeypatch):
+    configure_live_storage_two(monkeypatch)
+    monkeypatch.setattr(billing.config, 'public_checkout_enabled', False)
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['available_platforms'] == []
+    assert catalog['purchase_plan_ids'] == {platform: [] for platform in billing.PLATFORMS}
+    assert catalog['restore_platforms'] == list(billing.PLATFORMS)
+    route = '/api/services/purchase-context'
+    for platform in billing.PLATFORMS:
+        assert ctx.client.post(route, json={'platform': platform}).status_code == 503
+        restore = ctx.client.post(route, json={'platform': platform, 'purpose': 'restore'})
+        assert restore.status_code == 200 and restore.json()['checkout_environment'] == 'store'
+
+
+def test_live_checkout_rejects_a_web_sandbox_sdk_key(ctx, monkeypatch):
+    configure_live_storage_two(monkeypatch)
+    monkeypatch.setattr(billing.config, 'web_public_key', 'rcb_sb_fixture')
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['available_platforms'] == ['ios', 'android']
+    assert catalog['restore_platforms'] == ['ios', 'android']
+    assert ctx.client.post('/api/services/purchase-context', json={'platform': 'web'}).status_code == 503
 
 
 def test_store_review_keeps_paid_access_and_restore_but_hides_ordinary_checkout(ctx, monkeypatch):

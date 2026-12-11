@@ -48,6 +48,19 @@ export function serviceCheckoutEnvironment(
   return allowTestStore ? "test_store" : "store";
 }
 
+export function matchesServiceCheckoutEnvironment(
+  actual: CheckoutEnvironment | null | undefined,
+  expected: CheckoutEnvironment,
+  platform: string | null,
+) {
+  return (
+    actual === expected ||
+    (expected === "store" &&
+      actual === "store_review" &&
+      (platform === "ios" || platform === "android"))
+  );
+}
+
 export function requireServiceCheckout(
   context: PurchaseContext,
   allowTestStore: boolean,
@@ -64,14 +77,18 @@ export function requireServiceCheckout(
       ? "test_"
       : livePrefix[platform as keyof typeof livePrefix];
   if (
-    context.checkout_environment !==
-      serviceCheckoutEnvironment(allowTestStore, allowStoreKitSandbox) ||
+    !matchesServiceCheckoutEnvironment(
+      context.checkout_environment,
+      serviceCheckoutEnvironment(allowTestStore, allowStoreKitSandbox),
+      platform,
+    ) ||
     (allowStoreKitSandbox && platform !== "ios") ||
     !prefix ||
     typeof context.public_key !== "string" ||
     !context.public_key.startsWith(prefix) ||
     context.public_key.length <= prefix.length ||
-    context.public_key.trim() !== context.public_key
+    context.public_key.trim() !== context.public_key ||
+    (!allowTestStore && platform === "web" && context.public_key.startsWith("rcb_sb_"))
   )
     throw new Error("Purchases are unavailable right now.");
 }
@@ -123,6 +140,7 @@ export function paidServicePlan(
       : null;
   if (environment === "test_store")
     return plan === testStoragePlan ? plan : null;
+  if (environment === "store_review" && plan !== testStoragePlan) return null;
   // Production storage uses a separately reviewed SKU, never a sandbox SKU.
   if (
     product === storeKitSandboxProduct ||
@@ -144,11 +162,17 @@ export function servicePlanAvailable(
     ![testStoragePlan, "storage_10", "storage_50"].includes(plan)
   )
     return false;
+  if (
+    account.checkout_environment === "store_review" &&
+    (platform === "web" || plan !== testStoragePlan)
+  )
+    return false;
   if (account.purchase_plan_ids !== undefined) {
     const plans =
       account.purchase_plan_ids?.[platform as "ios" | "android" | "web"];
     return Array.isArray(plans) && plans.includes(plan);
   }
+  if (account.checkout_environment === "store_review") return false;
   return account.checkout_environment === "test_store" ||
     account.checkout_environment === "storekit_sandbox"
     ? plan === testStoragePlan

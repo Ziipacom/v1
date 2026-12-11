@@ -120,8 +120,8 @@ test("external config retains exact Z, permission purposes and APNs removal with
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
   assert.deepEqual(config.platforms, ["ios"]);
-  assert.equal(config.version, "1.0.24");
-  assert.equal(config.android.versionCode, 28);
+  assert.equal(config.version, "1.0.25");
+  assert.equal(config.android.versionCode, 29);
   assert.equal(config.orientation, "portrait");
   assert.ok(config.ios.infoPlist.UISupportedInterfaceOrientations.includes("UIInterfaceOrientationLandscapeLeft"));
   assert.ok(config.ios.infoPlist.UISupportedInterfaceOrientations.includes("UIInterfaceOrientationLandscapeRight"));

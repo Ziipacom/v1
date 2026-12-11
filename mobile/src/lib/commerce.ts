@@ -50,7 +50,11 @@ export type ServicePlan = {
   storage_gib: number;
   summary: string;
 };
-export type CheckoutEnvironment = "store" | "test_store" | "storekit_sandbox";
+export type CheckoutEnvironment =
+  | "store"
+  | "store_review"
+  | "test_store"
+  | "storekit_sandbox";
 export type Services = {
   catalog: {
     pricing_status: string;

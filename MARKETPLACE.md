@@ -86,14 +86,19 @@ during review. Leave all general sandbox flags off. Set
 in `BILLING_STORE_REVIEW_USER_IDS`. Put the verified native product IDs in
 `BILLING_STORE_REVIEW_PRODUCTS`, keyed by `ios` and `android`. Use the same exact
 keys in the existing product plan and platform maps, including the base-plan
-suffix on Google Play. A single native platform may be configured first.
+suffix on Google Play. A single native platform may be configured first. Leave
+`BILLING_PUBLIC_CHECKOUT_ENABLED=false` throughout review. This switch
+independently keeps ordinary checkout closed while provider verification and restore run.
 
 During the review window, only those accounts can start the mapped native
 checkout. Existing customers can still restore their purchases. Document the
-reviewer account and sandbox purchase path in the store review fields.
+reviewer account and sandbox purchase path in the store review fields. Verify
+the native checkout with Apple’s review sandbox and a Google Play license
+tester before submission.
 
 Before opening public checkout, verify that capacity for each subscriber can
-be reserved within the shared project storage limit.
+be reserved within the shared project storage limit. Disable reviewer-only
+checkout and explicitly enable public checkout when the release is authorized.
 
 ## Promote presentation
 
