@@ -204,9 +204,15 @@ async def cleanup_tokens(session, dest, replacement):
 
 
 async def cleanup_destination(session, row, dest, *, keep_receipt=False, replacement=None):
+    if dest.owner_id != row.owner_id or dest.stream_id != row.id:
+        raise HTTPException(503, 'The saved destination could not be matched to this broadcast.')
     if setup_in_progress(dest):
         raise HTTPException(409, 'Destination setup is still settling. Retry removal shortly.')
-    if dest.relay_id:
+    if live.retired_studio_stream(row):
+        # Studio removed its stored relay targets. The event and ingest IDs
+        # may still refer to independently owned YouTube or Facebook resources.
+        dest.relay_id, dest.relay_uncertain = None, False
+    elif dest.relay_id:
         raw = await live.read_provider_stream(row) if row.provider_id else None
         if raw:
             targets = live.multistream_targets(raw)

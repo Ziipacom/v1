@@ -393,6 +393,26 @@ def test_explicit_account_delete_verifies_provider_binding_and_is_idempotent(har
     h.session.rollback()
 
 
+@pytest.mark.parametrize('foreign_stream', [False, True])
+def test_retired_studio_recording_cleanup_requires_an_owned_ended_binding(harness, monkeypatch, foreign_stream):
+    h = harness
+    consent(h)
+    assert send(h).status_code == 200
+    if foreign_stream:
+        h.stream.owner_id = h.stranger.id
+        h.session.commit()
+    monkeypatch.setattr(main.settings, 'environment', 'production')
+    h.calls.clear()
+    if foreign_stream:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(recordings.delete_provider_recordings(h.session, h.owner.id))
+        assert error.value.status_code == 503
+    else:
+        asyncio.run(recordings.delete_provider_recordings(h.session, h.owner.id))
+    assert h.calls == []
+    assert h.session.scalar(select(func.count()).select_from(recordings.LiveRecording)) == 1
+
+
 @pytest.mark.parametrize('removal_failed', [False, True])
 def test_live_account_deletion_orders_shutdown_recording_removal_then_stream_removal(harness, monkeypatch, removal_failed):
     h = harness

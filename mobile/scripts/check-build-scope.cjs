@@ -1,7 +1,8 @@
-// Limited store betas require their exact profile, platform and dual markers.
+// Scoped builds require their exact profile, platform and dual markers.
 // The unrestricted production release contract remains separate and unchanged.
 const env = process.env;
 const scopes = {
+  "ios-signed-device-qa": { platform: "ios", check: "./check-ios-signed-device-qa.cjs" },
   "ios-internal-testflight": { platform: "ios", check: "./check-ios-internal-testflight.cjs" },
   "ios-external-testflight": { platform: "ios", check: "./check-ios-external-testflight.cjs" },
   "ios-storekit-sandbox-testflight": { platform: "ios", check: "./check-ios-storekit-sandbox-testflight.cjs" },
@@ -17,12 +18,20 @@ if (requested.some((value) => value !== undefined && value !== "")) {
     env.EAS_BUILD_PLATFORM !== scopes[scope].platform
   ) {
     console.error(
-      "Build blocked: a limited store beta requires its exact profile, platform and both matching scope markers.",
+      "Build blocked: a scoped build requires its exact profile, platform and both matching scope markers.",
     );
     process.exit(1);
   }
   const check = require(scopes[scope].check);
   if (scope === "android-play-internal") check.assertPlayInternalConfig(env);
+  if (scope === "ios-signed-device-qa") {
+    try {
+      check.assertSignedDeviceQaBuild(env);
+    } catch (error) {
+      console.error("Signed iPhone QA build blocked. " + error.message);
+      process.exit(1);
+    }
+  }
   if (scope === "ios-storekit-sandbox-testflight") {
     try {
       check.assertStoreKitSandboxProfile(env);
@@ -34,7 +43,7 @@ if (requested.some((value) => value !== undefined && value !== "")) {
 } else {
   if (Object.hasOwn(scopes, env.EAS_BUILD_PROFILE || "")) {
     console.error(
-      "Build blocked: the limited store beta profile is missing its explicit scope markers.",
+      "Build blocked: the scoped build profile is missing its explicit scope markers.",
     );
     process.exit(1);
   }

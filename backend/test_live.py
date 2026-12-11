@@ -21,7 +21,8 @@ import live_api as live
 import mobile_api
 import account_services
 from account_services import AccountState
-from creator import CreatorPreferences
+from creator import CreatorMedia, CreatorPreferences
+from live_recordings import LiveRecording
 
 
 PROVIDER_ID = '209fbea3-2a64-45cc-a656-aeec2f900971'
@@ -61,6 +62,7 @@ def harness(monkeypatch):
             return self.counts[key]
 
     monkeypatch.setattr(main, 'cache', Cache())
+    monkeypatch.setattr('caption_api.cache', SimpleNamespace(smembers=lambda key: set(), delete=lambda key: None))
     monkeypatch.setattr(mobile_api, 'revoke_user_sessions', lambda owner_id: None)
     monkeypatch.setattr(mobile_api, 'drain_media_deletions', lambda session: None)
     monkeypatch.setattr(mobile_api, 'storage', lambda: SimpleNamespace())
@@ -185,7 +187,6 @@ def test_retired_hosted_provider_keeps_history_without_playback_or_provider_call
                       json={'request_id': str(uuid.uuid4()), 'title': 'New live'}),
         h.client.post(path + '/start', headers=AUTH, json={'confirm_public': True}),
         h.client.post(path + '/ingest', headers=AUTH),
-        h.client.post(path + '/end', headers=AUTH),
         h.client.get('/api/live/public/' + stream['id']),
     ):
         assert response.status_code == 503
@@ -200,6 +201,82 @@ def test_retired_hosted_provider_keeps_history_without_playback_or_provider_call
         assert len(rows) == 1
         assert rows[0].status == 'live'
         assert rows[0].playback_url == PLAYBACK_URL
+    assert h.client.post(path + '/end', headers=OTHER).status_code == 404
+    for _ in range(2):
+        closed = h.client.post(path + '/end', headers=AUTH)
+        assert closed.status_code == 200, closed.text
+        assert closed.json()['status'] == 'ended'
+        assert closed.json()['ended_at'] is None
+        assert closed.json()['checked_at'] is None
+        assert_no_secrets(closed)
+    assert h.calls == []
+    with Session(h.engine) as session:
+        row = session.get(live.LiveStream, stream['id'])
+        assert row.provider_id == PROVIDER_ID and not row.publish_enabled and row.playback_url is None
+
+
+@pytest.mark.parametrize('status,provider_id', [
+    ('prepared', PROVIDER_ID), ('live', PROVIDER_ID), ('provisioning_unknown', None),
+])
+def test_retired_studio_privacy_closes_owned_history_and_keeps_private_media(harness, monkeypatch, status, provider_id):
+    monkeypatch.setattr(main.settings, 'environment', 'production')
+    with Session(harness.engine) as session:
+        row = live.LiveStream(owner_id=1, request_id=str(uuid.uuid4()), title='Past Studio broadcast',
+                              provider_id=provider_id, status=status, record=bool(provider_id), publish_enabled=status == 'live',
+                              playback_url=PLAYBACK_URL if status == 'live' else None, checked_at=live.now())
+        other = live.LiveStream(owner_id=2, request_id=str(uuid.uuid4()), title='Other Studio broadcast',
+                                provider_id=str(uuid.uuid4()), status='prepared')
+        media = CreatorMedia(id=str(uuid.uuid4()), owner_id=1, content_type='video/mp4', size=100)
+        session.add_all([row, other, media])
+        session.flush()
+        if provider_id:
+            session.add(LiveRecording(owner_id=1, stream_id=row.id, provider_asset_id=str(uuid.uuid4()),
+                provider_session_id=str(uuid.uuid4()), provider_stream_id=provider_id, policy={}, title='Private copy',
+                status='imported', reserved_media_id=media.id, media_id=media.id))
+        stream_id, other_id, media_id = row.id, other.id, media.id
+        session.commit()
+    for _ in range(2):
+        response = harness.client.post('/api/account/privacy', headers=AUTH,
+            json={'profile_visibility': 'private', 'discoverable': False})
+        assert response.status_code == 200, response.text
+    assert harness.calls == []
+    with Session(harness.engine) as session:
+        row = session.get(live.LiveStream, stream_id)
+        assert row.status == 'ended' and row.ended_at is None
+        assert not row.publish_enabled and row.playback_url is None and row.checked_at is None
+        assert session.get(live.LiveStream, other_id).status == 'prepared'
+        assert session.get(CreatorMedia, media_id) is not None
+        assert bool(session.scalar(select(LiveRecording).where(LiveRecording.stream_id == stream_id))) is bool(provider_id)
+
+
+def test_account_delete_cleans_owned_studio_copy_without_calling_retired_provider(harness, monkeypatch):
+    monkeypatch.setattr(main.settings, 'environment', 'production')
+    removed_media = []
+    monkeypatch.setattr(mobile_api, 'storage', lambda: SimpleNamespace(
+        delete=lambda owner_id, media_id: removed_media.append((owner_id, media_id))))
+    password = 'Ziipa-delete-test-only-password'
+    with Session(harness.engine) as session:
+        session.get(main.User, 1).password_hash = main.passwords.hash(password)
+        row = live.LiveStream(owner_id=1, request_id=str(uuid.uuid4()), title='Old active broadcast',
+                             provider_id=PROVIDER_ID, status='live', record=True, publish_enabled=True)
+        media = CreatorMedia(id=str(uuid.uuid4()), owner_id=1, content_type='video/mp4', size=100)
+        session.add_all([row, media])
+        session.flush()
+        recording = LiveRecording(owner_id=1, stream_id=row.id, provider_asset_id=str(uuid.uuid4()),
+            provider_session_id=str(uuid.uuid4()), provider_stream_id=PROVIDER_ID, policy={}, title='Private copy',
+            status='imported', reserved_media_id=media.id, media_id=media.id)
+        session.add(recording)
+        session.flush()
+        stream_id, media_id, recording_id = row.id, media.id, recording.id
+        session.commit()
+    response = harness.client.post('/api/account/delete', headers=AUTH,
+        json={'password': password, 'confirmation': 'DELETE'})
+    assert response.status_code == 200, response.text
+    assert removed_media == [(1, media_id)] and harness.calls == []
+    with Session(harness.engine) as session:
+        assert session.get(main.User, 1) is None and session.get(main.User, 2) is not None
+        assert session.get(live.LiveStream, stream_id) is None
+        assert session.get(LiveRecording, recording_id) is None and session.get(CreatorMedia, media_id) is None
 
 
 @pytest.mark.parametrize('method,path,body', [

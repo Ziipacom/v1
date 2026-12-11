@@ -37,4 +37,10 @@ For Android, connect an owner-approved ARM64 phone by USB, enable Developer opti
 
 For iPhone, use an owner-controlled Mac with Expo57-compatible Xcode and signing or a permitted EAS-signed build distributed through the appropriate Apple testing workflow. An Android APK or JavaScript export cannot be installed as an iOS app. Test on physical iPhones; a simulator cannot establish all camera/audio/wallet behavior.
 
+The `ios-signed-device-qa` profile builds the Ziipa production feature configuration with Apple Ad Hoc signing for registered QA iPhones. Confirm that the build uses the existing owner-controlled Ziipa Apple team, distribution certificate and Ad Hoc profile, and that the profile includes only the approved test devices. Verify remaining Expo free build allowance and require Expo sign-in to access internal build links. Keep the production ads and public checkout controls off during QA.
+
+Set the reviewed app ID, signing and Apple export values in Ziipa’s protected Expo production environment. From `mobile`, run `eas build --platform ios --profile ios-signed-device-qa --non-interactive` only after confirming its current Ad Hoc profile. Before sharing the install link, inspect `embedded.mobileprovision` in the signed IPA and verify the team, bundle ID, expiration, approved `ProvisionedDevices`, production APNs entitlement and disabled `get-task-allow`. Use `security cms -D` on an owner-controlled Mac to inspect the profile. Keep device identifiers out of shared logs.
+
+Record acceptance against the exact build and backend revision. Ad Hoc signing does not produce an App Store upload. Use the production gate and a separate App Store signed build for submission, including final TestFlight purchase testing and repetition of the critical flows in the table.
+
 Attach observed evidence and defects per row. Repeat critical flows on the final store-signed artifact and mark acceptance only after they pass. Do not substitute a browser screenshot or synthetic mock test for a physical result.

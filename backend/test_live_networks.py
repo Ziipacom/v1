@@ -6,10 +6,11 @@ import uuid
 
 import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app import Base, User, engine
+from app import Base, User, engine, settings
+from account_services import AccountState
 
 from test_live import AUTH, OTHER, create, harness
 import live_api as live
@@ -158,6 +159,64 @@ def test_selection_single_start_independent_proof_and_cleanup(multistream):
     assert ended.json()['status'] == 'ended' and h.state['multistream']['targets'] == []
     assert snapshot(h, stream)['youtube']['status'] == 'ended'
     assert h.remote_calls[-1] == ('end', 'youtube')
+
+
+@pytest.mark.parametrize('provider,channel,event,ingest', [
+    ('youtube', CHANNEL, STAGED['event_id'], STAGED['stream_id']),
+    ('facebook', '987654321', '123456789', None),
+])
+@pytest.mark.parametrize('failure', [None, 'cleanup', 'unknown_event', 'changed_grant'])
+def test_retired_studio_privacy_requires_independent_destinations_to_end(multistream, monkeypatch,
+                                                                          provider, channel, event, ingest, failure):
+    h = multistream
+    stream = create(h)
+    with Session(h.engine) as session:
+        session.add(AccountState(owner_id=1, privacy={'profile_visibility': 'public', 'discoverable': True}))
+        grant = publishing.grant_for(session, 1, provider)
+        if not grant:
+            grant = publishing.PublishingGrant(owner_id=1, provider=provider, token_cipher='fixture-only',
+                status='authorized', selected_target_id=channel, targets=[{'id': channel, 'name': 'Test Page'}])
+            session.add(grant)
+            session.flush()
+        row = session.get(live.LiveStream, stream['id'])
+        row.publish_enabled, row.status = True, 'live'
+        session.add(networks.NetworkDestination(stream_id=row.id, owner_id=1, provider=provider, channel_id=channel,
+            grant_id=str(uuid.uuid4()) if failure == 'changed_grant' else grant.id,
+            phase='error' if failure == 'unknown_event' else 'ready',
+            event_id=None if failure == 'unknown_event' else event,
+            ingest_id=None if failure == 'unknown_event' else ingest,
+            event_uncertain=failure == 'unknown_event', relay_id=YOUTUBE_RELAY, relay_uncertain=True))
+        session.commit()
+    before = len(h.calls)
+    reached = []
+    monkeypatch.setattr(settings, 'environment', 'production')
+    monkeypatch.setattr(publishing, 'decrypt_tokens', lambda grant: {
+        'provider': provider, 'access_token': 'fixture-only', 'page_tokens': {channel: 'fixture-only'},
+        'scope': [networks.adapters.YOUTUBE_LIVE_SCOPE], 'expires_at': time.time() + 3600,
+    })
+
+    async def end(network, tokens, authorized_channel, event_id, ingest_id, **kwargs):
+        reached.append((network, authorized_channel, event_id, ingest_id))
+        if failure == 'cleanup':
+            raise networks.adapters.LiveNetworkError('Fixture provider could not confirm the end.', uncertain=True)
+
+    monkeypatch.setattr(networks.adapters, 'end', end)
+    response = h.client.post('/api/account/privacy', headers=AUTH,
+        json={'profile_visibility': 'private', 'discoverable': False})
+    assert response.status_code == (503 if failure else 200), response.text
+    assert len(h.calls) == before
+    assert reached == ([] if failure in ('unknown_event', 'changed_grant') else [(provider, channel, event, ingest)])
+    with Session(h.engine) as session:
+        row = session.get(live.LiveStream, stream['id'])
+        dest = session.scalar(select(networks.NetworkDestination).where(networks.NetworkDestination.stream_id == row.id))
+        assert session.get(AccountState, 1).privacy['profile_visibility'] == ('public' if failure else 'private')
+        assert row.status == ('live' if failure else 'ended')
+        if failure:
+            assert dest.relay_id == YOUTUBE_RELAY and dest.relay_uncertain
+            assert dest.event_id == (None if failure == 'unknown_event' else event)
+        else:
+            assert dest.phase == 'ended' and not dest.relay_uncertain
+            assert dest.relay_id is None and dest.event_id is None and dest.ingest_id is None
 
 
 def test_scope_cap_and_elapsed_approval_do_not_leak_to_other_targets(multistream, monkeypatch):

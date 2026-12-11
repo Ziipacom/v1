@@ -22,6 +22,12 @@ if (storeKitSandboxTestflight)
     .assertStoreKitSandboxEnvironment(process.env);
 const limitedTestflight =
   internalTestflight || externalTestflight || storeKitSandboxTestflight;
+const signedDeviceQaScope = "ios-signed-device-qa";
+const signedDeviceQa =
+  process.env.ZIIPA_BUILD_SCOPE === signedDeviceQaScope ||
+  process.env.EXPO_PUBLIC_BUILD_SCOPE === signedDeviceQaScope;
+if (signedDeviceQa)
+  require("./scripts/check-ios-signed-device-qa.cjs").assertSignedDeviceQaConfig(process.env);
 const playInternalScope = "android-play-internal";
 const playInternal =
   process.env.ZIIPA_BUILD_SCOPE === playInternalScope ||
@@ -32,6 +38,7 @@ const admobReleaseAds =
   production &&
   !portal &&
   !limitedTestflight &&
+  !signedDeviceQa &&
   !playInternal &&
   identifier === "com.ziipa.app" &&
   process.env.ZIIPA_ADMOB_RELEASE_ADS === "true";
@@ -83,7 +90,7 @@ const config: ExpoConfig = {
   version: "1.0.25",
   platforms: playInternal
     ? ["android"]
-    : limitedTestflight
+    : limitedTestflight || signedDeviceQa
     ? ["ios"]
     : portal
       ? ["web"]
@@ -102,7 +109,7 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   icon: "./assets/brand/ziipa-favicon.png",
   ios: {
-    ...(limitedTestflight ? { appleTeamId: "L6WH6BD2N5" } : {}),
+    ...(limitedTestflight || signedDeviceQa ? { appleTeamId: "L6WH6BD2N5" } : {}),
     bundleIdentifier: production ? identifier : `${identifier}.preview`,
     buildNumber: "1",
     supportsTablet: false,
@@ -270,6 +277,9 @@ const config: ExpoConfig = {
     variant: production ? "production" : "preview",
     ...(admobTestAds ? { admobTestAds: true } : {}),
     ...(admobReleaseAds ? { admobReleaseAds: true } : {}),
+    ...(signedDeviceQa
+      ? { buildScope: signedDeviceQaScope, publicReleaseAllowed: false }
+      : {}),
     ...(playInternal
       ? { buildScope: playInternalScope, publicReleaseAllowed: false, deviceQA: "pending" }
       : {}),

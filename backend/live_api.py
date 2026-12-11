@@ -57,6 +57,8 @@ router = APIRouter(prefix='/api/live', dependencies=[Depends(no_store)])
 
 
 class LiveStream(Base):
+    """Saved broadcast from the legacy Livepeer Studio integration."""
+
     __tablename__ = 'live_streams'
     __table_args__ = (UniqueConstraint('owner_id', 'request_id'),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -106,6 +108,12 @@ def livepeer_studio_retired():
     # Keep the legacy contract available to the isolated local test harness.
     # https://livepeer.studio/
     return settings.environment not in ('development', 'test')
+
+
+def retired_studio_stream(row):
+    # All rows in this model were provisioned against Studio. Keep replacement
+    # providers in separately identified records so they use their own cleanup.
+    return type(row) is LiveStream and livepeer_studio_retired()
 
 
 def configured():
@@ -273,6 +281,8 @@ def serialize(row, owner=True):
              'created_at': row.created_at.isoformat(),
              'checked_at': row.checked_at.isoformat() if row.checked_at else None,
              'detail': PROVIDER_RETIRED_DETAIL if retired and status != 'ended' else DETAILS.get(status, DETAILS['unknown'])}
+    if retired and status == 'ended' and row.ended_at is None:
+        value['detail'] = 'Ziipa closed this saved broadcast after Livepeer Studio retired.'
     if owner:
         value.update(record=row.record, request_id=row.request_id, ended_at=row.ended_at.isoformat() if row.ended_at else None)
     return value
@@ -488,6 +498,14 @@ def require_current_twitch_grant(session, owner_id, target_id):
 
 
 async def remove_twitch_destination(row, destination, session):
+    if destination.owner_id != row.owner_id or destination.stream_id != row.id:
+        raise HTTPException(503, 'The saved Twitch relay could not be matched to this broadcast.')
+    if retired_studio_stream(row):
+        # This record represents a Studio relay. Any separately started
+        # Twitch broadcast is controlled by its Twitch account.
+        destination.target_id = None
+        destination.status = 'detached'
+        return
     # A user/operator may have added other relays directly at Livepeer. Remove
     # only this saved target, never erase the entire provider destination list.
     if destination.target_id:
@@ -654,6 +672,10 @@ async def ingest(stream_id: uuid.UUID, user: User = Depends(current_user), sessi
 async def end_stream(stream_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
     row = owned(session, stream_id, user)
     from live_networks import cleanup_broadcast_destinations
+    if retired_studio_stream(row):
+        await close_retired_studio_stream(row, session)
+        session.commit()
+        return serialize(row)
     if row.status == 'ended':
         await cleanup_broadcast_destinations(session, row)
         session.commit()
@@ -740,6 +762,20 @@ async def public_stream(stream_id: uuid.UUID, viewer: User | None = Depends(opti
     return result
 
 
+async def close_retired_studio_stream(row, session):
+    """Close a Studio receipt after independent destinations are reconciled."""
+    from live_networks import cleanup_broadcast_destinations
+    await cleanup_broadcast_destinations(session, row)
+    destination = session.get(TwitchDestination, row.id)
+    if destination and destination.status != 'detached':
+        await remove_twitch_destination(row, destination, session)
+    if row.status != 'ended':
+        row.checked_at = None
+    # Retain the provider binding for existing recording receipts and preserve
+    # the historical end time. Studio retirement provides no stream timestamp.
+    row.status, row.publish_enabled, row.playback_url = 'ended', False, None
+
+
 async def end_live_for_privacy(user_id: int, session: Session):
     """Caller holds its account transaction. Fail closed, preserving owner data.
 
@@ -750,6 +786,12 @@ async def end_live_for_privacy(user_id: int, session: Session):
     session.scalar(select(User).where(User.id == user_id).with_for_update())
     rows = session.scalars(select(LiveStream).where(LiveStream.owner_id == user_id).with_for_update()).all()
     for row in rows:
+        if retired_studio_stream(row):
+            try:
+                await close_retired_studio_stream(row, session)
+            except HTTPException:
+                raise HTTPException(503, 'One or more linked destinations still need to be reconciled before changing privacy or deleting this account.') from None
+            continue
         if row.status == 'ended':
             await cleanup_broadcast_destinations(session, row)
             continue

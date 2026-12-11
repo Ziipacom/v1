@@ -1,0 +1,261 @@
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import json
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from pydantic import SecretStr
+
+import frameworks_live_probe as probe
+from frameworks_live import AUDIENCE, CLAIM, GRAPHQL, FrameWorks, FrameWorksConfig, ProbeError
+
+
+def _clock(offset=0):
+    return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat()
+
+
+def _status():
+    return {'billingStatus': {'currentTier': {'tierName': 'free', 'basePrice': 0},
+                              'collectionReady': False, 'outstandingAmount': 0,
+                              'subscription': {'tenantId': 'tenant-1', 'automaticPrepaidUsage': False},
+                              'liveUsage': {'tenantId': 'tenant-1', 'periodStart': _clock(-3600),
+                                            'periodEnd': _clock(3600), 'viewerHours': 0}},
+            'billingLifecycle': {'effectiveBasePrice': '0.00', 'pendingTier': None},
+            'automaticTopup': {'enabled': False},
+            'capabilities': {'observedAt': _clock(), 'clusters': [{'clusterId': 'free-cluster',
+                              'role': 'official', 'accessLevel': 'shared',
+                              'media': {'ingest': True, 'playback': True}}]},
+            'streamingConfig': {'officialIngestDomain': 'ingest.frameworks.network',
+                                'officialEdgeDomain': 'edge.frameworks.network', 'officialPlayDomain': None}}
+
+
+def _config():
+    return FrameWorksConfig(tenant_id='tenant-1', api_token=SecretStr('TEST-TOKEN-ONLY-000000'),
+                            cluster_id='free-cluster', ingest_host='ingest.frameworks.network',
+                            playback_host='edge.frameworks.network', playback_kid='synthetic-key',
+                            playback_key=ec.generate_private_key(ec.SECP256R1()))
+
+
+def test_disabled_by_default():
+    with pytest.raises(ProbeError, match='disabled'):
+        FrameWorksConfig.from_env({'ZIIPA_FRAMEWORKS_API_TOKEN': 'TEST-TOKEN-ONLY-000000'})
+
+
+@pytest.mark.parametrize(('section', 'key', 'value'), [
+    ('billingStatus', 'collectionReady', True),
+    ('billingStatus', 'currentTier', {'tierName': 'production', 'basePrice': 49}),
+    ('billingStatus', 'subscription', {'tenantId': 'other', 'automaticPrepaidUsage': False}),
+    ('billingLifecycle', 'effectiveBasePrice', '0.01'),
+    ('billingLifecycle', 'pendingTier', {'tierName': 'payg', 'basePrice': 0}),
+    ('automaticTopup', 'enabled', True),
+    ('capabilities', 'observedAt', _clock(-300)),
+    ('streamingConfig', 'officialEdgeDomain', 'other.frameworks.network'),
+])
+def test_free_checks_require_fresh_unambiguous_verified_state(section, key, value):
+    data = _status()
+    data[section][key] = value
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={'data': data}))) as c:
+        with pytest.raises(ProbeError):
+            FrameWorks(_config(), c).assert_free_route()
+
+
+class FakeGateway:
+    def __init__(self, lease, *, public_segment=False, foreign_route=None, ambiguous_create=False,
+                 pending_delete=False, stale_playback=False):
+        self.lease = lease
+        self.name = self.policy = None
+        self.live = self.deleted = False
+        self.calls = []
+        self.public_segment = public_segment
+        self.foreign_route = foreign_route
+        self.ambiguous_create = ambiguous_create
+        self.pending_delete = pending_delete
+        self.stale_playback = stale_playback
+
+    def stream(self):
+        return {'id': 'U3RyZWFtOjEyMw==', 'streamId': '51dd7343-a238-43bc-8b23-6735cf494fcc',
+                'name': self.name, 'playbackId': 'synthetic-123', 'record': False,
+                'ingestMode': 'PUSH', 'playbackPolicy': self.policy}
+
+    def __call__(self, request):
+        if str(request.url) != GRAPHQL:
+            assert request.url.host == 'edge.frameworks.network' and request.method == 'GET'
+            assert 'Authorization' not in request.headers
+            path = request.url.path
+            params = parse_qs(request.url.query.decode('ascii'))
+            assert 'tkn' not in params
+            if self.deleted and self.stale_playback:
+                return httpx.Response(200, content=b'#EXTM3U\nsegment.ts\n')
+            if self.deleted or not self.live:
+                return httpx.Response(404)
+            viewer = params.get('fwjwt', [None])[0]
+            if not viewer and not (self.public_segment and path.endswith('.ts')):
+                return httpx.Response(403)
+            if viewer and _claims(viewer)[CLAIM] != 'synthetic-123' and not path.endswith(self.foreign_route or '.never'):
+                return httpx.Response(403)
+            return httpx.Response(200, content=b'#EXTM3U\nsegment.ts\n' if path.endswith('.m3u8') else b'synthetic')
+
+        assert request.headers['Authorization'] == 'Bearer TEST-TOKEN-ONLY-000000'
+        payload = json.loads(request.content)
+        operation = payload['query'].split()[1].split('(')[0]
+        variables = payload['variables']
+        self.calls.append(operation)
+        if operation == 'ZiipaFreeStatus':
+            data = _status()
+        elif operation == 'ZiipaSyntheticCreate':
+            assert self.lease.exists()
+            assert variables['input'] == {'name': json.loads(self.lease.read_text())['name'],
+                                          'record': False, 'liveVideoAbr': 'OFF', 'ingestMode': 'PUSH'}
+            if self.ambiguous_create:
+                return httpx.Response(502, json={'errors': [{'message': 'confidential-provider-error'}]})
+            self.name = variables['input']['name']
+            data = {'createStream': dict(self.stream(), __typename='Stream', streamKey='TEST-INGEST-ONLY-000000')}
+        elif operation == 'ZiipaSyntheticPolicy':
+            assert not self.live and variables['input']['streamId'] == self.stream()['id']
+            self.policy = variables['input']['policy']
+            assert self.policy == {'type': 'JWT', 'jwt': {'allowedKids': ['synthetic-key'],
+                                   'requiredAudience': [AUDIENCE], 'requiredClaimsJson': [
+                                   {'name': CLAIM, 'jsonValue': '"synthetic-123"'}]}}
+            data = {'setPlaybackPolicy': dict(self.stream(), __typename='Stream')}
+        elif operation == 'ZiipaSyntheticAccess':
+            claims = _claims(variables['input']['viewerToken'])
+            assert claims['exp'] - claims['iat'] == 90
+            assert variables['input']['fireWebhook'] is False
+            data = {'testPlaybackAccess': {'__typename': 'PlaybackAccessDecision', 'policyType': 'jwt',
+                                           'allowed': claims[CLAIM] == 'synthetic-123'}}
+        elif operation == 'ZiipaSyntheticStream':
+            assert variables['id'] == self.stream()['id']
+            data = {'stream': None if self.deleted else dict(self.stream(), ingest={'isLive': self.live},
+                                                             recordings={'totalCount': 0}, pushTargets=[])}
+        elif operation == 'ZiipaSyntheticIngest':
+            assert self.policy and variables['key'] == 'TEST-INGEST-ONLY-000000'
+            data = {'resolveIngestEndpoint': {'primary': {'whipUrl': 'https://ingest.frameworks.network/whip/secret',
+                       'clusterId': 'free-cluster'}, 'metadata': {'streamId': self.stream()['streamId'],
+                       'tenantId': 'tenant-1', 'recordingEnabled': False}}}
+        elif operation == 'ZiipaSyntheticViewer':
+            assert request.headers['X-Frameworks-Playback-JWT']
+            data = {'resolveViewerEndpoint': {'primary': {'protocol': 'HLS',
+                     'url': 'https://edge.frameworks.network/synthetic-123.m3u8?tkn=server-capability'},
+                     'metadata': {'contentId': 'synthetic-123', 'isLive': self.live}}}
+        elif operation == 'ZiipaSyntheticFind':
+            data = {'streamsConnection': {'nodes': [self.stream()] if self.name and not self.deleted else [],
+                                          'pageInfo': {'hasNextPage': False}}}
+        elif operation == 'ZiipaSyntheticDelete':
+            assert not self.live and variables['id'] == self.stream()['id']
+            self.deleted = not self.pending_delete
+            data = {'deleteStream': {'__typename': 'DeleteSuccess', 'success': True,
+                                     'deletedId': self.stream()['id'], 'pending': self.pending_delete}}
+        else:
+            pytest.fail('Unexpected control-plane operation: ' + operation)
+        return httpx.Response(200, json={'data': data})
+
+
+def _claims(viewer):
+    token = viewer.split('.')[1]
+    return json.loads(base64.urlsafe_b64decode(token + '=' * (-len(token) % 4)))
+
+
+@pytest.fixture
+def mock_publisher(monkeypatch):
+    def connect(gateway):
+        @contextmanager
+        def publish(_, __, ___):
+            assert gateway.calls[-1] == 'ZiipaSyntheticIngest'
+            gateway.live = True
+            try:
+                yield type('Proxy', (), {'failed': False})(), type('Process', (), {'poll': lambda self: None})()
+            finally:
+                gateway.live = False
+
+        monkeypatch.setattr(probe, '_publisher', publish)
+        monkeypatch.setattr(probe, '_decode', lambda _, segment: segment == b'synthetic')
+    return connect
+
+
+def test_synthetic_probe_authorizes_before_ingest_and_deletes(tmp_path, mock_publisher):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease)
+    mock_publisher(gateway)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
+    assert gateway.deleted and not lease.exists()
+    assert gateway.calls[:6] == ['ZiipaFreeStatus', 'ZiipaSyntheticCreate', 'ZiipaSyntheticPolicy',
+                                 'ZiipaSyntheticAccess', 'ZiipaSyntheticAccess', 'ZiipaSyntheticStream']
+
+
+def test_unsigned_segment_is_detected_and_stream_is_cleaned_up(tmp_path, mock_publisher):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, public_segment=True)
+    mock_publisher(gateway)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        with pytest.raises(ProbeError, match='accessible without'):
+            probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
+    assert gateway.deleted and not lease.exists()
+
+
+@pytest.mark.parametrize('suffix', ['.m3u8', '.ts'])
+def test_foreign_player_claim_is_rejected_at_the_edge(tmp_path, mock_publisher, suffix):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, foreign_route=suffix)
+    mock_publisher(gateway)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        with pytest.raises(ProbeError, match='token for another stream'):
+            probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
+    assert gateway.deleted and not lease.exists()
+
+
+def test_ambiguous_create_cannot_retry_or_expose_provider_response(tmp_path):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, ambiguous_create=True)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        provider = FrameWorks(_config(), client)
+        with pytest.raises(ProbeError, match='reconcile') as exc:
+            probe.run_probe(provider, lease, 'unused-ffmpeg')
+        assert 'confidential-provider-error' not in str(exc.value)
+        with pytest.raises(ProbeError, match='local lease'):
+            probe.run_probe(provider, lease, 'unused-ffmpeg')
+    assert gateway.calls.count('ZiipaSyntheticCreate') == 1
+    assert lease.exists()
+
+
+def test_pending_delete_preserves_lease_without_credentials(tmp_path, mock_publisher):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, pending_delete=True)
+    mock_publisher(gateway)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        provider = FrameWorks(_config(), client)
+        with pytest.raises(ProbeError, match='completed synthetic stream deletion'):
+            probe.run_probe(provider, lease, 'unused-ffmpeg')
+        state = lease.read_text()
+        assert 'synthetic-123' in state
+        assert all(secret not in state for secret in ('TOKEN', 'INGEST', 'private', 'tkn', 'fwjwt'))
+        gateway.deleted = True  # Provider finishes the pending operation after the CLI exits.
+        probe._cleanup(provider, lease, json.loads(state))
+    assert gateway.calls.count('ZiipaSyntheticDelete') == 1 and not lease.exists()
+
+
+def test_confirmed_delete_can_retry_stale_playback_without_redeleting(tmp_path, mock_publisher):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, stale_playback=True)
+    mock_publisher(gateway)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        provider = FrameWorks(_config(), client)
+        with pytest.raises(ProbeError, match='viewer route was not verified closed'):
+            probe.run_probe(provider, lease, 'unused-ffmpeg')
+        state = json.loads(lease.read_text())
+        assert state['deleted'] is True and gateway.deleted and '?' not in state['playback']
+        gateway.stale_playback = False
+        probe._cleanup(provider, lease, state)
+    assert gateway.calls.count('ZiipaSyntheticDelete') == 1 and not lease.exists()
+
+
+def test_ffmpeg_does_not_inherit_provider_credentials(monkeypatch):
+    monkeypatch.setenv('ZIIPA_FRAMEWORKS_API_TOKEN', 'private')
+    monkeypatch.setenv('ZIIPA_FRAMEWORKS_PLAYBACK_PEM', 'private')
+    monkeypatch.setenv('PROBE_TEST_CHILD_INHERIT', 'public')
+    assert 'ZIIPA_FRAMEWORKS_API_TOKEN' not in probe._ffmpeg_env()
+    assert 'ZIIPA_FRAMEWORKS_PLAYBACK_PEM' not in probe._ffmpeg_env()
+    assert probe._ffmpeg_env()['PROBE_TEST_CHILD_INHERIT'] == 'public'

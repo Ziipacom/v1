@@ -278,6 +278,14 @@ def export_live_recordings(session, owner_id):
         'recordings': [receipt(row, session) for row in session.scalars(select(LiveRecording).where(LiveRecording.owner_id == owner_id))]}
 
 
+def ended_recording_stream(session, row):
+    stream = session.get(LiveStream, row.stream_id)
+    if (not stream or stream.owner_id != row.owner_id or not stream.provider_id
+            or stream.provider_id != row.provider_stream_id or stream.publish_enabled or stream.status != 'ended'):
+        raise ValueError('Unverified recording binding')
+    return stream
+
+
 async def delete_provider_recordings(session, owner_id):
     """Explicit account deletion only; fresh binding, no hidden DB commit.
 
@@ -292,15 +300,17 @@ async def delete_provider_recordings(session, owner_id):
     rows = list(session.scalars(select(LiveRecording).where(LiveRecording.owner_id == owner_id).with_for_update()))
     for row in rows:
         try:
+            if live.livepeer_studio_retired() and live.retired_studio_stream(ended_recording_stream(session, row)):
+                # The retired hosted service deleted its stored recordings.
+                # The caller still deletes this account's local files and receipts.
+                continue
             asset = await live.provider_request('GET', '/asset/' + id_value(row.provider_asset_id), allow_missing=True)
             if asset is None or (isinstance(asset, dict) and asset.get('deleted') is True
                     and id_value(asset.get('id')) == row.provider_asset_id):
                 continue  # Safe idempotent retry after an earlier successful DELETE.
-            stream = session.get(LiveStream, row.stream_id)
+            stream = ended_recording_stream(session, row)
             source = asset.get('source') if isinstance(asset, dict) else None
-            if (not stream or stream.owner_id != owner_id or stream.provider_id != row.provider_stream_id
-                    or stream.publish_enabled or stream.status != 'ended'
-                    or id_value(asset.get('id')) != row.provider_asset_id or not isinstance(source, dict)
+            if (id_value(asset.get('id')) != row.provider_asset_id or not isinstance(source, dict)
                     or source.get('type') != 'recording' or id_value(source.get('sessionId')) != row.provider_session_id):
                 raise ValueError('Unverified recording binding')
             provider_session = await live.provider_request('GET', '/session/' + id_value(row.provider_session_id), allow_missing=True)

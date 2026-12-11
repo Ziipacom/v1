@@ -56,6 +56,26 @@
         "ZIIPA_ADMOB_TEST_ADS": "true"
       }
     },
+    "ios-signed-device-qa": {
+      "extends": "production",
+      "distribution": "internal",
+      "credentialsSource": "remote",
+      "developmentClient": false,
+      "autoIncrement": false,
+      "ios": {
+        "enterpriseProvisioning": "adhoc",
+        "buildConfiguration": "Release"
+      },
+      "env": {
+        "EXPO_NO_DOTENV": "1",
+        "ZIIPA_BUILD_SCOPE": "ios-signed-device-qa",
+        "EXPO_PUBLIC_BUILD_SCOPE": "ios-signed-device-qa",
+        "ZIIPA_APPLE_TEAM_ID": "L6WH6BD2N5",
+        "ZIIPA_ADMOB_RELEASE_ADS": "false",
+        "ZIIPA_ADMOB_TEST_ADS": "false",
+        "EXPO_PUBLIC_BILLING_TEST_STORE": "false"
+      }
+    },
     "ios-internal-testflight": {
       "extends": "production",
       "distribution": "store",

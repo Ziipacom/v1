@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from test_live import harness, create, AUTH, OTHER
 from account_services import AccountState
+from app import settings
 import live_api as live
 import social_publishing as publishing
 
@@ -111,6 +112,25 @@ def test_unknown_create_without_receipt_blocks_orphan_secret_hiding(relay):
     assert h.client.post(endpoint(stream), headers=AUTH, json={'enabled': False}).status_code == 503
     assert h.client.post(endpoint(stream), headers=AUTH, json={'enabled': True, 'consent': True, 'expected_target_id': CHANNEL_ID}).status_code == 409
     assert len(target_creates(h)) == 1
+
+
+@pytest.mark.parametrize('target_id', [None, TARGET_ID])
+def test_retired_studio_twitch_detach_only_closes_saved_relay(relay, monkeypatch, target_id):
+    h = relay
+    stream = create(h)
+    with Session(h.engine) as session:
+        session.add(live.TwitchDestination(stream_id=stream['id'], owner_id=1, channel_id=CHANNEL_ID,
+            status='configured' if target_id else 'unknown', target_id=target_id))
+        session.commit()
+    monkeypatch.setattr(settings, 'environment', 'production')
+    h.calls.clear()
+    response = h.client.post(endpoint(stream), headers=AUTH, json={'enabled': False})
+    assert response.status_code == 200, response.text
+    assert response.json()['status'] == 'detached'
+    assert h.calls == [] and h.twitch_calls == []
+    with Session(h.engine) as session:
+        destination = session.get(live.TwitchDestination, stream['id'])
+        assert destination.status == 'detached' and destination.target_id is None
 
 
 def test_relay_rechecks_concurrent_reservation_after_oauth_helper_commits(relay):
