@@ -27,6 +27,13 @@ export default function PrivacyPage() {
           recovery, and account support.
         </p>
         <p>
+          Ziipa uses your date of birth to check eligibility and set up account
+          protections. We retain your age range, the policy version you accepted,
+          and when you confirmed it. Teen accounts use private Studio tools and
+          can report concerns to Ziipa. Public sharing, direct messages, ads,
+          purchases, and wallet features are restricted to adult accounts.
+        </p>
+        <p>
           Ziipa stores your Inbox messages for you and the other participant.
           Participants can see quoted replies and when messages are marked read.
           The Ziipa team can review feedback and messages reported by a

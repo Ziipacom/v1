@@ -24,7 +24,9 @@ class CreatorFollow(Base):
 def follow_target(session, viewer, owner_id):
     from admin_services import account_is_active
     owner = session.get(User, owner_id)
-    if not owner or not account_is_active(session, owner_id):
+    from age_policy import is_restricted
+    if (not owner or not account_is_active(session, owner_id)
+            or (owner_id != viewer.id and (is_restricted(session, owner) or is_restricted(session, viewer)))):
         raise HTTPException(404, 'Creator not found.')
     mine, theirs = creator.prefs_for(session, viewer), creator.prefs_for(session, owner)
     if (owner_id in mine['blocked_user_ids'] or viewer.id in theirs['blocked_user_ids']

@@ -539,6 +539,11 @@ def connections_for(user, session):
 
 
 def assert_visible(item_id, session, user):
+    from age_policy import is_restricted
+    if is_restricted(session, user):
+        row = session.get(CreatorItem, item_id)
+        if not row or row.owner_id != user.id:
+            raise HTTPException(404, 'Post not found')
     if settings.enable_demo_catalog and any(i['id'] == item_id for i in CATALOG):
         return
     row = session.get(CreatorItem, item_id)
@@ -553,6 +558,10 @@ def assert_visible(item_id, session, user):
 def account_allows_view(session, owner_id: int, viewer_id: int | None = None) -> bool:
     from admin_services import account_is_active
     if not account_is_active(session, owner_id):
+        return False
+    from teen_access import restricted_account
+    if viewer_id != owner_id and (restricted_account(session, owner_id)
+            or (viewer_id is not None and restricted_account(session, viewer_id))):
         return False
     from account_services import AccountState, PrivacyInput
     row = session.get(AccountState, owner_id)
@@ -574,7 +583,8 @@ def account_allows_view(session, owner_id: int, viewer_id: int | None = None) ->
 
 def account_is_discoverable(session, owner_id: int) -> bool:
     from admin_services import account_is_active
-    if not account_is_active(session, owner_id):
+    from teen_access import restricted_account
+    if not account_is_active(session, owner_id) or restricted_account(session, owner_id):
         return False
     from account_services import AccountState, PrivacyInput
     row = session.get(AccountState, owner_id)
@@ -585,8 +595,9 @@ def account_is_discoverable(session, owner_id: int) -> bool:
 def discovery_owners(session, viewer, prefs, owner_ids):
     from account_services import AccountState, PrivacyInput
     from admin_services import AdminUserState
+    from age_policy import is_restricted, restricted_user_ids
 
-    if not owner_ids:
+    if not owner_ids or is_restricted(session, viewer):
         return {}
     rows = session.execute(select(User, AccountState, CreatorPreferences)
         .outerjoin(AdminUserState, AdminUserState.user_id == User.id)
@@ -594,10 +605,11 @@ def discovery_owners(session, viewer, prefs, owner_ids):
         .outerjoin(CreatorPreferences, CreatorPreferences.owner_id == User.id)
         .where(User.id.in_(owner_ids),
                or_(AdminUserState.user_id.is_(None), AdminUserState.status == 'active')))
+    restricted_ids = restricted_user_ids(session, owner_ids)
     visible = {}
     for owner, state, preferences in rows:
         privacy = PrivacyInput(**(state.privacy or {})) if state else PrivacyInput()
-        if privacy.profile_visibility == 'private' or not privacy.discoverable:
+        if privacy.profile_visibility == 'private' or not privacy.discoverable or owner.id in restricted_ids:
             continue
         if owner.id in prefs['blocked_user_ids'] or owner.name in prefs['blocked_creators']:
             continue
@@ -608,9 +620,28 @@ def discovery_owners(session, viewer, prefs, owner_ids):
     return visible
 
 
+def serialize_private_item(item, session, user):
+    result = serialize_item(item, session, viewer_id=user.id)
+    if item.visibility != 'hidden':
+        result.update(visibility='draft', label='Draft')
+    result.update(distribution=[], distribution_targets=[], remix_of=None, price_cents=None)
+    return result
+
+
 @router.get('/bootstrap')
-def bootstrap(user: User = Depends(current_user), session: Session = Depends(db)):
+def bootstrap(user: User = Depends(current_user), session: Session = Depends(db), response: Response = None):
+    from age_policy import is_restricted
+    if response is not None:
+        response.headers['Cache-Control'] = 'private, no-store'
     prefs = prefs_for(session, user)
+    own = session.scalars(select(CreatorItem).where(CreatorItem.owner_id == user.id).order_by(CreatorItem.created_at.desc())).all()
+    if is_restricted(session, user):
+        return {
+            'editor_capabilities': editor_configuration(), 'profile': profile_for(session, user),
+            'items': [], 'drafts': [serialize_private_item(item, session, user) for item in own],
+            'preferences': {**prefs, 'liked': [], 'saved': [], 'show_demos': False},
+            'feeds': [], 'community_feeds': [], 'connections': [], 'distributions': [],
+        }
     published = session.scalars(select(CreatorItem).where(CreatorItem.visibility == 'published').order_by(CreatorItem.created_at.desc()).limit(200)).all()
     community_feeds = session.scalars(select(CreatorFeed).where(CreatorFeed.data['shared'].as_boolean() == True).limit(100)).all()
     owners = discovery_owners(session, user, prefs,
@@ -623,13 +654,18 @@ def bootstrap(user: User = Depends(current_user), session: Session = Depends(db)
         for item in published
     ] + (CATALOG if settings.enable_demo_catalog and prefs['show_demos'] else [])
     items = [i for i in items if i.get('creator_id') not in prefs['blocked_user_ids'] and i['creator'] not in prefs['blocked_creators'] and not any(w.lower() in (i['title'] + ' ' + i['description'] + ' ' + ' '.join(i['tags'])).lower() for w in prefs['muted_words'] if w.strip())]
-    own = session.scalars(select(CreatorItem).where(CreatorItem.owner_id == user.id).order_by(CreatorItem.created_at.desc())).all()
     feeds = session.scalars(select(CreatorFeed).where(CreatorFeed.owner_id == user.id)).all()
     distributions = session.scalars(select(CreatorDistribution).where(CreatorDistribution.owner_id == user.id).order_by(CreatorDistribution.updated_at.desc()).limit(200)).all()
     return {'editor_capabilities': editor_configuration(), 'profile': profile_for(session, user), 'items': items, 'drafts': [serialize_item(i, session, viewer_id=user.id) for i in own], 'preferences': prefs, 'feeds': [{'id': f.id, **f.data} for f in feeds], 'community_feeds': [{'id': f.id, **f.data, 'owner_name': owners[f.owner_id].name} for f in community_feeds if f.owner_id in owners], 'connections': connections_for(user, session), 'distributions': [serialize_distribution(d) for d in distributions]}
 
 
 def save_item(data, session, user, row=None):
+    from age_policy import is_restricted
+    from teen_access import PRIVATE_MESSAGE
+    restricted = is_restricted(session, user)
+    if restricted and (data.visibility != 'draft' or data.distribution_targets or data.remix_of
+                       or data.price_cents is not None):
+        raise HTTPException(403, PRIVATE_MESSAGE)
     if row is not None and row.visibility == 'hidden':
         raise HTTPException(403, 'This post was removed by moderation. Contact support to appeal.')
     if row is not None:
@@ -638,6 +674,8 @@ def save_item(data, session, user, row=None):
         # for fields that permit clearing. Visibility in the column is canonical.
         merged = {**row.data, 'visibility': row.visibility,
                   **data.model_dump(include=data.model_fields_set)}
+        if restricted:
+            merged.update(visibility='draft', distribution_targets=[], price_cents=None)
         if merged.get('media_id') != row.data.get('media_id'):
             merged['caption_source_cues'] = None
             if 'photo_ids' not in data.model_fields_set:
@@ -687,6 +725,8 @@ def save_item(data, session, user, row=None):
     row.visibility = data.visibility
     session.commit()
     session.refresh(row)
+    if restricted:
+        return serialize_private_item(row, session, user)
     from media_workflows import notify_workflows
     notify_workflows(user.id)
     return serialize_item(row, session, viewer_id=user.id)
@@ -720,12 +760,14 @@ def delete_item(item_id: uuid.UUID, user: User = Depends(current_user), session:
         raise HTTPException(409, 'A creation removed by moderation cannot be deleted here.')
     # The item owns the post and its discussion, not the uploaded files,
     # shared renditions or delivery receipts. Those can outlive this item.
+    from age_policy import is_restricted
     from comment_services import delete_item_comments
     delete_item_comments(session, row.id)
     session.delete(row)
     session.commit()
-    from media_workflows import notify_workflows
-    notify_workflows(user.id)
+    if not is_restricted(session, user):
+        from media_workflows import notify_workflows
+        notify_workflows(user.id)
     return {'id': str(item_id), 'deleted': True}
 
 
@@ -773,7 +815,11 @@ def distribute_item(item_id: str, data: DistributionInput, user: User = Depends(
 
 @router.post('/preferences', dependencies=[Depends(guard)])
 def preferences(data: PreferencesInput, user: User = Depends(current_user), session: Session = Depends(db)):
+    from age_policy import is_restricted
     from media_rewards import sync_preferences_rewards
+    restricted = is_restricted(session, user)
+    if restricted:
+        data = data.model_copy(update={'liked': [], 'saved': [], 'show_demos': False})
     row = _locked_preferences(session, user)
     previous = dict(row.data or {}) if row else {}
     if row is None:
@@ -782,7 +828,8 @@ def preferences(data: PreferencesInput, user: User = Depends(current_user), sess
     row.data = {**previous, **data.model_dump()}
     from profile_follows import revoke_blocked_follows
     revoke_blocked_follows(session, user, data.blocked_user_ids, data.blocked_creators)
-    sync_preferences_rewards(session, user, previous, row.data)
+    if not restricted:
+        sync_preferences_rewards(session, user, previous, row.data)
     session.commit()
     return data.model_dump()
 
@@ -914,7 +961,7 @@ def read_media(media_id: str, user: User = Depends(current_user), session: Sessi
     if not row:
         raise HTTPException(404, 'Media not found')
     if row.owner_id != user.id:
-        if row.owner_id in prefs_for(session, user)['blocked_user_ids']:
+        if not account_allows_view(session, row.owner_id, user.id):
             raise HTTPException(404, 'Media not found')
         sources = [CreatorItem.data['media_id'].as_string() == media_id]
         if row.content_type.startswith('image/'):
@@ -933,8 +980,6 @@ def read_media(media_id: str, user: User = Depends(current_user), session: Sessi
             except HTTPException:
                 return False
         if not any(permitted(item) for item in shared):
-            raise HTTPException(404, 'Media not found')
-        if not account_allows_view(session, row.owner_id, user.id):
             raise HTTPException(404, 'Media not found')
     provider = storage()
     if isinstance(provider, LocalStorage):

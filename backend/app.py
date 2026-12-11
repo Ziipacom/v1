@@ -10,15 +10,20 @@ import uuid
 from typing import Literal
 
 from fastapi import FastAPI, Depends, HTTPException, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pwdlib import PasswordHash
 from redis import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import create_engine, String, DateTime, select, text
+from sqlalchemy import CheckConstraint, ForeignKey, create_engine, String, DateTime, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
+
+from age_policy import AgeBand, EligibilityInput, add_attestation, confirm_age, private_age_fields, registration_requirements, signup_band
 
 
 class Settings(BaseSettings):
@@ -57,6 +62,8 @@ class Settings(BaseSettings):
     api_public_origin: str = 'http://localhost:8018'
     public_app_url: str = 'http://localhost:5178'
     require_email_verification: bool = False
+    age_gate_enabled: bool = False
+    teen_registration_enabled: bool = False
     resend_api_key: str = ''
     email_from: str = 'Ziipa <accounts@ziipa.com>'
     sentry_dsn: str = ''
@@ -67,7 +74,13 @@ class Settings(BaseSettings):
     r2_bucket_name: str = ''
     r2_presign_ttl_seconds: int = 900
     r2_download_ttl_seconds: int = 300
-    model_config = SettingsConfigDict(env_file='.env', extra='ignore')
+    model_config = SettingsConfigDict(env_file='.env', extra='ignore', hide_input_in_errors=True)
+
+    @model_validator(mode='after')
+    def validate_age_gate(self):
+        if self.teen_registration_enabled and not self.age_gate_enabled:
+            raise ValueError('Teen registration requires the age gate.')
+        return self
 
 
 settings = Settings()
@@ -76,7 +89,7 @@ if settings.sentry_dsn:
     import sentry_sdk
     sentry_sdk.init(dsn=settings.sentry_dsn, environment=settings.environment,
                     release=settings.release, traces_sample_rate=0.1,
-                    send_default_pii=False)
+                    send_default_pii=False, max_request_body_size='never', include_local_variables=False)
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 logger = logging.getLogger('ziipa.api')
@@ -136,6 +149,17 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
+class AccountAgeAttestation(Base):
+    __tablename__ = 'account_age_attestations'
+    __table_args__ = (CheckConstraint("age_band IN ('13-15', '16-17', '18+')", name='ck_account_age_band'),)
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    age_band: Mapped[AgeBand] = mapped_column(String(5))
+    eligibility_contract: Mapped[str] = mapped_column(String(30))
+    policy_version: Mapped[str] = mapped_column(String(30))
+    attested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
 class Waitlist(Base):
     __tablename__ = 'waitlist'
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -161,6 +185,16 @@ app.add_middleware(CORSMiddleware, allow_origins=list(TRUSTED_ORIGINS), allow_cr
                    allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
                    allow_headers=['Content-Type', 'Authorization', 'X-Request-ID', 'X-Ziipa-User'],
                    expose_headers=['X-Request-ID'])
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.method == 'POST' and request.url.path.rstrip('/') in {
+        '/api/auth/register', '/api/mobile/auth/register', '/api/auth/confirm-age',
+    }:
+        # Pydantic's usual error body includes rejected input, which can contain a birth date.
+        return JSONResponse(status_code=422, content={'detail': 'Check the form details and try again.'})
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.middleware('http')
@@ -226,6 +260,8 @@ def current_user(request: Request, session: Session = Depends(db)):
     expected_user = request.headers.get('x-ziipa-user')
     if expected_user is not None and expected_user != str(user.id):
         raise HTTPException(401, 'The signed-in account changed. Reopen your portal before continuing.')
+    from teen_access import enforce_teen_access
+    enforce_teen_access(request, session, user)
     from admin_services import enforce_account_active, require_mutations_open
     enforce_account_active(session, user)
     path_parts = request.url.path.strip('/').split('/')
@@ -266,7 +302,13 @@ class Join(BaseModel):
 
 
 class Register(Join):
+    model_config = ConfigDict(extra='forbid', hide_input_in_errors=True)
+
     password: str = Field(min_length=12, max_length=128)
+
+
+class EligibilityRegister(Register, EligibilityInput):
+    pass
 
 
 class Login(BaseModel):
@@ -325,13 +367,22 @@ def join(data: Join, session: Session = Depends(db)):
     return {'message': "You're on the list. Thanks for being part of what comes next."}
 
 
+@app.get('/api/auth/registration-requirements')
+def age_requirements():
+    return registration_requirements()
+
+
 @app.post('/api/auth/register', status_code=201, dependencies=[Depends(guard)])
-def register(data: Register, response: Response, session: Session = Depends(db)):
+def register(data: EligibilityRegister | Register, response: Response, session: Session = Depends(db)):
     from admin_services import require_registration_open
     require_registration_open(session)
+    band = signup_band(data)
     user = User(name=data.name.strip(), email=str(data.email).lower(), password_hash=passwords.hash(data.password))
     session.add(user)
     try:
+        if band is not None:
+            session.flush()
+            add_attestation(session, user, band)
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -345,6 +396,11 @@ def register(data: Register, response: Response, session: Session = Depends(db))
                 'message': 'Check your email to verify the account, then sign in.'}
     start_session(user, response, session)
     return {'name': user.name, 'email': user.email, 'email_verified': False}
+
+
+@app.post('/api/auth/confirm-age', dependencies=[Depends(guard)])
+def confirm_account_age(data: EligibilityInput, user: User = Depends(current_user), session: Session = Depends(db)):
+    return confirm_age(data, session, user)
 
 
 @app.post('/api/auth/login', dependencies=[Depends(guard)])
@@ -389,7 +445,7 @@ def me(user: User = Depends(current_user), session: Session = Depends(db)):
     return {'id': user.id, 'name': user.name, 'email': user.email, 'email_verified': verified,
             'joined': user.created_at.isoformat(), 'membership': 'Early explorer',
             'role': role, 'account_status': 'active', 'is_admin': role in {'owner', 'admin'},
-            'is_moderator': role in {'owner', 'admin', 'moderator'}}
+            'is_moderator': role in {'owner', 'admin', 'moderator'}, **private_age_fields(session, user)}
 
 
 from creator import router as creator_router

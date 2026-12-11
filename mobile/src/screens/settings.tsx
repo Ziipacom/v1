@@ -34,6 +34,9 @@ import {
 import { Action, Field, IconButton, Notice, Pill } from "../components/ui";
 import { SettingsControls } from "../components/settings-controls";
 import { AdPrivacyOptions } from "../components/sponsored-ad";
+import { AgeOnboarding } from "../components/age-onboarding";
+import { FeedbackToZiipa } from "../components/inbox";
+import { requiresPrivateWorkspace, type AgeDeclaration } from "../lib/age-eligibility";
 import { PublicGallerySettingsPanel } from "../components/public-gallery-settings";
 import { useZiipa } from "../provider";
 import { color, font, styles } from "../theme";
@@ -107,8 +110,14 @@ function ScopedSettingsScreen({
   navigation,
 }: NativeStackScreenProps<RootStack, "Settings">) {
   const { desktop } = useDesktopLayout();
-  const { session, data, preferences, refresh, logout, forgetSession, api } =
+  const { session, data, preferences, refresh, logout, forgetSession, api, confirmAge } =
     useZiipa();
+  const privateWorkspace = requiresPrivateWorkspace(session?.user);
+  const [ageSetupOpen, setAgeSetupOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [blockId, setBlockId] = useState("");
+  const [reportId, setReportId] = useState("");
+  const [reportDetails, setReportDetails] = useState("");
   const [words, setWords] = useState(data.preferences.muted_words.join(", "));
   const [showDemos, setShowDemos] = useState(data.preferences.show_demos);
   const [password, setPassword] = useState("");
@@ -126,7 +135,7 @@ function ScopedSettingsScreen({
     useCallback(() => {
       let active = true;
       setAdministration(null);
-      if (session)
+      if (session && !privateWorkspace)
         void api<AdminIdentity>(`${adminRoot}/me`)
           .then((identity) => {
             if (active)
@@ -139,7 +148,7 @@ function ScopedSettingsScreen({
       return () => {
         active = false;
       };
-    }, [session?.access_token, api]),
+    }, [session?.access_token, api, privateWorkspace]),
   );
   const [privacy, setPrivacy] = useState({
     profile_visibility: "public",
@@ -178,6 +187,31 @@ function ScopedSettingsScreen({
     } finally {
       setBusy(false);
     }
+  }
+  async function confirmAccountAge(declaration: AgeDeclaration) {
+    setBusy(true);
+    try {
+      await confirmAge(declaration);
+      setAgeSetupOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function addBlock() {
+    const user_id = Number(blockId);
+    if (!Number.isSafeInteger(user_id) || user_id <= 0) throw new Error("Enter a valid creator ID.");
+    await api("/api/safety/block", { user_id, blocked: true });
+    setBlockId("");
+    await refresh();
+    setMessage("Creator blocked.");
+  }
+  async function submitSafetyReport() {
+    const item_id = reportId.trim();
+    if (!item_id) throw new Error("Enter the creation ID.");
+    await api("/api/safety/reports", { item_id, reason: "child_safety", details: reportDetails.trim() });
+    setReportId("");
+    setReportDetails("");
+    setMessage("Safety report sent.");
   }
   async function saveSafety() {
     const muted_words = words
@@ -222,6 +256,21 @@ function ScopedSettingsScreen({
   }
   const safetyPanel = (
     <View style={[styles.panel, desktop && workspace.panel]}>
+      {privateWorkspace ? <>
+        <Text style={styles.heading}>Block a creator</Text>
+        <Field label="Creator ID" value={blockId} onChangeText={setBlockId} keyboardType="number-pad"
+          maxLength={16} editable={!busy} />
+        <Action secondary title="Block creator" disabled={!blockId.trim()} busy={busy}
+          onPress={() => void run(addBlock)} />
+        <Text style={styles.heading}>Report a safety concern</Text>
+        <Field label="Creation ID" value={reportId} onChangeText={setReportId}
+          maxLength={64} editable={!busy} />
+        <Field label="Details (optional)" value={reportDetails} onChangeText={setReportDetails}
+          maxLength={2000} multiline editable={!busy} />
+        <Action secondary title="Send safety report" disabled={!reportId.trim()} busy={busy}
+          onPress={() => void run(submitSafetyReport)} />
+        <SettingsLink icon={Mail} label="Contact Ziipa" onPress={() => setFeedbackOpen(true)} />
+      </> : <>
       <Text style={styles.heading}>Feed preferences</Text>
       <Field
         label="Muted words and phrases"
@@ -249,6 +298,7 @@ function ScopedSettingsScreen({
         onPress={() => void run(saveSafety)}
         busy={busy}
       />
+      </>}
       {data.preferences.blocked_user_ids.length > 0 && (
         <Text style={styles.heading}>Blocked creators</Text>
       )}
@@ -266,7 +316,7 @@ function ScopedSettingsScreen({
           }
         />
       ))}
-      {data.preferences.blocked_creators.map((name) => (
+      {!privateWorkspace && data.preferences.blocked_creators.map((name) => (
         <Action
           key={name}
           secondary
@@ -293,6 +343,7 @@ function ScopedSettingsScreen({
         style={styles.heading}
         help="Profile visibility, discovery and feed personalization are separate settings. Review your choices and press Save privacy controls to apply them."
       />
+      {privateWorkspace ? <Text style={styles.small}>Your profile is private.</Text> : <>
       <AdPrivacyOptions />
       <View style={{ gap: 4 }}>
         <HelpLabel
@@ -356,6 +407,7 @@ function ScopedSettingsScreen({
           })
         }
       />
+      </>}
       <SettingsLink
         icon={Download}
         label="Export my Ziipa data"
@@ -445,7 +497,7 @@ function ScopedSettingsScreen({
           borderRadius: 13,
         }}
       >
-        {settingsTabs.map(({ label, Icon }) => (
+        {settingsTabs.filter(({ label }) => !privateWorkspace || label !== "Device").map(({ label, Icon }) => (
           <Pressable
             key={label}
             accessibilityRole="tab"
@@ -478,7 +530,7 @@ function ScopedSettingsScreen({
                 color: tab === label ? color.onAccent : color.text,
               }}
             >
-              {label}
+              {privateWorkspace && label === "Feed" ? "Safety" : label}
             </Text>
           </Pressable>
         ))}
@@ -497,6 +549,14 @@ function ScopedSettingsScreen({
             >
               <Text style={styles.heading}>{session.user.name}</Text>
               <Text style={styles.small}>{session.user.email}</Text>
+              {privateWorkspace && session.user.age_band === "unknown" && !limitedStoreBeta &&
+                (ageSetupOpen ? <AgeOnboarding
+                  actionTitle="Confirm your age"
+                  busy={busy}
+                  onContinue={confirmAccountAge}
+                  onPolicy={(kind) => navigation.navigate("Legal", { kind })}
+                /> : <SettingsLink icon={ShieldCheck} label="Confirm your age" onPress={() => setAgeSetupOpen(true)} />)}
+              {!privateWorkspace && <>
               <SettingsLink
                 icon={UserRound}
                 label="Creator profile"
@@ -527,6 +587,7 @@ function ScopedSettingsScreen({
                     onPress={() => navigation.navigate("Administration")}
                   />
                 )}
+              </>}
               <SettingsLink
                 icon={Trash2}
                 label="Delete account"
@@ -546,7 +607,7 @@ function ScopedSettingsScreen({
           {policyPanel}
         </>
       )}
-      {tab === "Device" && (
+      {!privateWorkspace && tab === "Device" && (
         <>
           <SettingsControls navigation={navigation} />
           {limitedStoreBeta && (
@@ -562,13 +623,13 @@ function ScopedSettingsScreen({
         (session ? (
           <>
             {privacyPanel}
-            <PublicGallerySettingsPanel
+            {!privateWorkspace && <PublicGallerySettingsPanel
               disabled={busy}
               refreshKey={galleryRefreshKey}
               onOpenCreations={() =>
                 navigation.navigate("CreatorStudio", { tab: "library" })
               }
-            />
+            />}
           </>
         ) : (
           <Action
@@ -577,6 +638,7 @@ function ScopedSettingsScreen({
           />
         ))}
       {tab === "Feed" && safetyPanel}
+      {privateWorkspace && feedbackOpen && <FeedbackToZiipa onClose={() => setFeedbackOpen(false)} />}
       {session && deleting && (
         <Sheet
           title="Delete account"
@@ -650,7 +712,7 @@ const policies = {
     sections: [
       [
         "Your account",
-        "You must be at least 18 years old to register in the app. Use accurate account information, keep your password private, and do not impersonate others. You are responsible for activity on your account.",
+        "Ziipa checks eligibility during account setup and uses age bands to apply account protections. Use accurate account information, keep your password private, and do not impersonate others.",
       ],
       [
         "Your creations",

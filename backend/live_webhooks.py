@@ -145,6 +145,11 @@ async def receive(request: Request, session: Session = Depends(db)):
         live.LiveStream.owner_id == identity.owner_id).with_for_update().execution_options(populate_existing=True))
     if not stream or stream.provider_id != provider_stream_id:
         return {'accepted': True, 'ignored': True}
+    from teen_access import restricted_account
+    if restricted_account(session, stream.owner_id):
+        stream.publish_enabled, stream.playback_url, stream.checked_at = False, None, None
+        session.commit()
+        return {'accepted': True, 'ignored': True}
     binding = hashlib.sha256(json.dumps([event, provider_stream_id, session_id, asset_id, value['createdAt']], separators=(',', ':')).encode()).hexdigest()
     previous = session.get(LiveWebhookReceipt, value['id'])
     if previous:

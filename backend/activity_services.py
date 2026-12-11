@@ -47,7 +47,9 @@ def visible(session, row, context=None):
         return False
     if row.actor_id is not None:
         from comment_services import unblocked
-        if row.actor_id == row.owner_id or not unblocked(session, row.actor_id, row.owner_id, context):
+        if row.actor_id == row.owner_id or not unblocked(
+                session, row.actor_id, row.owner_id, context,
+                staff_feedback=row.kind in ('feedback', 'feedback_reply')):
             return False
     if row.kind == 'message':
         from inbox_api import InboxMessage, conversation_peer

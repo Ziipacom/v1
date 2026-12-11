@@ -481,7 +481,7 @@ test("beta and web connector permit explicit testnet wallet actions and reject m
   }
 });
 
-test("internal auth routes stale registration links to existing-account sign-in; normal adult registration contract is unchanged", async () => {
+test("limited auth routes stale registration links to sign-in while public registration checks eligibility first", async () => {
   for (const internal of [true, false]) {
     const slots: any[] = [];
     let cursor = 0;
@@ -568,12 +568,8 @@ test("internal auth routes stale registration links to existing-account sign-in;
       );
     };
     let nodes = render();
-    assert.equal(
-      nodes.some(
-        (node) => node.props.accessibilityLabel === "I am 18 or older",
-      ),
-      !internal,
-    );
+    assert.equal(nodes.some((node) => node.type === "AgeOnboarding"), !internal);
+    assert.equal(nodes.some((node) => node.props.label === "Your name"), false);
     if (internal) {
       assert.equal(
         nodes.some(
@@ -604,7 +600,25 @@ test("internal auth routes stale registration links to existing-account sign-in;
       assert.deepEqual(signedIn, [
         ["owner@example.test", "synthetic-signin", undefined],
       ]);
-    } else
-      assert.ok(nodes.some((node) => node.props.title === "Create my account"));
+    } else {
+      assert.ok(!nodes.some((node) => node.props.title === "Create my account"));
+      const declaration = {
+        eligibility_contract: "eligibility-v2",
+        date_of_birth: "2009-12-11",
+        accepted_policies: true,
+        policy_version: "2026-12-11",
+      };
+      nodes.find((node) => node.type === "AgeOnboarding")!.props.onContinue(declaration);
+      nodes = render();
+      nodes.find((node) => node.props.label === "Your name")!.props.onChangeText("Creator");
+      nodes.find((node) => node.props.label === "Email address")!.props.onChangeText("creator@example.test");
+      nodes.find((node) => node.props.label === "Password · at least 12 characters")!.props.onChangeText("synthetic-password");
+      nodes = render();
+      nodes.find((node) => node.props.title === "Create my account")!.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(signedIn, [
+        ["creator@example.test", "synthetic-password", { name: "Creator", declaration }],
+      ]);
+    }
   }
 });

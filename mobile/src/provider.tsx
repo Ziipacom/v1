@@ -14,7 +14,8 @@ import {
   request,
   writeSession,
 } from "./lib/api";
-import { demoEnabled, policyVersion, portalMode } from "./lib/config";
+import { demoEnabled, limitedStoreBeta, portalMode } from "./lib/config";
+import type { AgeDeclaration } from "./lib/age-eligibility";
 import { clearDraftMedia } from "./lib/local-media";
 import {
   webGalleryStillCache,
@@ -120,8 +121,9 @@ type State = {
   authenticate: (
     email: string,
     password: string,
-    name?: string,
-  ) => Promise<void>;
+    registration?: { name: string; declaration: AgeDeclaration },
+  ) => Promise<{ verificationMessage: string } | void>;
+  confirmAge: (declaration: AgeDeclaration) => Promise<void>;
   logout: () => Promise<void>;
   forgetSession: () => Promise<void>;
   refresh: (options?: { throwOnError?: boolean }) => Promise<void>;
@@ -271,6 +273,16 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
       if (checking || document.visibilityState !== "visible") return;
       checking = true;
       void api<User>("/api/me")
+        .then((user) => {
+          setSession((current) => {
+            if (
+              current?.access_token !== session.access_token ||
+              current.user.id !== user.id ||
+              (current.user.age_band === user.age_band && current.user.teen_restricted === user.teen_restricted)
+            ) return current;
+            return { ...current, user };
+          });
+        })
         .catch(() => {})
         .finally(() => {
           checking = false;
@@ -422,26 +434,24 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
     },
     [session, guest, putData],
   );
-  async function authenticate(email: string, password: string, name?: string) {
+  async function authenticate(
+    email: string,
+    password: string,
+    registration?: { name: string; declaration: AgeDeclaration },
+  ) {
+    if (registration && limitedStoreBeta) throw new Error("Sign in with an existing Ziipa account.");
     const result = await request<
       Session | { verification_required: true; message: string }
     >(
-      `/api/mobile/auth/${name === undefined ? "login" : "register"}`,
+      registration ? "/api/mobile/auth/register" : "/api/mobile/auth/login",
       undefined,
       {
         email: email.trim(),
         password,
-        ...(name === undefined
-          ? {}
-          : {
-              name: name.trim(),
-              accepted_policies: true,
-              adult_confirmed: true,
-              policy_version: policyVersion,
-            }),
+        ...(registration ? { name: registration.name.trim(), ...registration.declaration } : {}),
       },
     );
-    if ("verification_required" in result) throw new Error(result.message);
+    if ("verification_required" in result) return { verificationMessage: result.message };
     await writeSession(result);
     const user = await request<User>("/api/me", result.access_token);
     setStillCacheLease(
@@ -488,6 +498,16 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
         setError((e as Error).message);
       }
     }
+  }
+  async function confirmAge(declaration: AgeDeclaration) {
+    if (!session || session.user.age_band !== "unknown" || limitedStoreBeta)
+      throw new Error("Age confirmation is unavailable for this account.");
+    const ownerToken = session.access_token;
+    await api("/api/auth/confirm-age", declaration);
+    const user = await api<User>("/api/me");
+    if (user.id !== session.user.id || activeToken.current !== ownerToken)
+      throw new Error("Session changed. Please try again.");
+    setSession((current) => current?.access_token === ownerToken ? { ...current, user } : current);
   }
   async function logout() {
     if (session) await api("/api/mobile/auth/logout", {});
@@ -579,6 +599,7 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
         restore,
         enterGuest,
         authenticate,
+        confirmAge,
         logout,
         forgetSession,
         refresh,

@@ -16,6 +16,7 @@ def stamp(value):
 def read_context(session, viewer, rows, *, extra_owners=()):
     """One-request metadata snapshot; never reused between reads or dispatches."""
     from admin_services import AdminCommentState, AdminUserState
+    from age_policy import restricted_user_ids
     indexed = {row.id: row for row in rows}
     parents = {row.parent_id for row in rows if row.parent_id} - indexed.keys()
     if parents:
@@ -26,11 +27,12 @@ def read_context(session, viewer, rows, *, extra_owners=()):
     suspended = set(session.scalars(select(AdminUserState.user_id).where(AdminUserState.user_id.in_(owner_ids), AdminUserState.status != 'active')))
     hidden = set(session.scalars(select(AdminCommentState.comment_id).where(AdminCommentState.comment_id.in_(indexed), AdminCommentState.hidden == True)))
     return {'comments': indexed, 'users': users, 'active': users.keys() - suspended,
+            'restricted': restricted_user_ids(session, owner_ids),
             'prefs': {uid: PreferencesInput(**preferences[uid].data).model_dump() if uid in preferences else PreferencesInput().model_dump() for uid in users},
             'preference_rows': preferences, 'hidden': hidden, 'avatars': {}, 'items': {}, 'item_visibility': {}}
 
 
-def unblocked(session, first_id, second_id, context=None):
+def unblocked(session, first_id, second_id, context=None, *, staff_feedback=False):
     """Comments on public posts do not make a private profile public."""
     from admin_services import account_is_active
     first, second = ((context['users'].get(first_id), context['users'].get(second_id)) if context else
@@ -38,6 +40,11 @@ def unblocked(session, first_id, second_id, context=None):
     active = (first_id in context['active'] and second_id in context['active']) if context else (account_is_active(session, first_id) and account_is_active(session, second_id))
     if not first or not second or not active:
         return False
+    if not staff_feedback:
+        from age_policy import restricted_user_ids
+        restricted = context['restricted'] if context else restricted_user_ids(session, (first_id, second_id))
+        if first_id in restricted or second_id in restricted:
+            return False
     a, b = (context['prefs'][first_id], context['prefs'][second_id]) if context else (prefs_for(session, first), prefs_for(session, second))
     return (second_id not in a['blocked_user_ids'] and first_id not in b['blocked_user_ids']
             and second.name not in a['blocked_creators'] and first.name not in b['blocked_creators'])

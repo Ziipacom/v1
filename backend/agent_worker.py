@@ -30,6 +30,11 @@ def _may_run(session, task, user):
     if not account_is_active(session, task.owner_id):
         api.stop_task(task, 'paused', 'Account suspended. Autonomous work is paused; completed step receipts are retained.')
         session.commit(); return False
+    from age_policy import is_restricted
+    if is_restricted(session, user):
+        api.stop_task(task, 'paused', 'This account is limited to private Studio. Autonomous work is paused.')
+        session.commit()
+        return False
     try:
         require_mutations_open(session, user)
     except HTTPException as exc:

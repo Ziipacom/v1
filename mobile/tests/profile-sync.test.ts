@@ -189,10 +189,10 @@ function providerUI() {
   let cursor = 0;
   let serverProfile = images("initial"),
     background = "active";
-  const session = {
+  let session = {
     access_token: "owner",
     expires_at: "2030-01-01T00:00:00Z",
-    user: { id: 1, name: "Owner" },
+    user: { id: 1, name: "Owner", age_band: "18+", teen_restricted: false },
   };
   const calls: { path: string; body?: unknown }[] = [];
   let bootstrapRead: (() => Promise<any>) | null = null;
@@ -296,6 +296,12 @@ function providerUI() {
           if (path === "/api/creator/profile")
             return profileRead ? profileRead() : serverProfile;
           if (path === "/api/mobile/auth/login") return session;
+          if (path === "/api/mobile/auth/register") return { verification_required: true, message: "Verify your email." };
+          if (path === "/api/mobile/auth/logout") return { ok: true };
+          if (path === "/api/auth/confirm-age") {
+            session = { ...session, user: { ...session.user, age_band: "18+", teen_restricted: false } };
+            return { age_band: "18+", teen_restricted: false };
+          }
           throw new Error(`Unexpected account request ${path}`);
         },
       };
@@ -327,6 +333,9 @@ function providerUI() {
     calls,
     bootstrap,
     session,
+    selectServerSession(value: typeof session) {
+      session = value;
+    },
     stillCache,
     render() {
       cursor = 0;
@@ -640,6 +649,74 @@ test("logout blocks late reads and receipts and a transient refresh error retain
     value.recordProfileImages(images("late-receipt"), "owner");
     assert.equal(ui.render().data.profile, undefined);
     assert.equal(ui.render().session, null);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("sign-in and registration use the current account and the exact eligibility contract", async () => {
+  const ui = providerUI();
+  try {
+    const { ageDeclaration, registrationRequirements, requiresPrivateWorkspace } =
+      await import("../src/lib/age-eligibility.ts");
+    const adult = await restored(ui);
+    assert.equal(requiresPrivateWorkspace(adult.session.user), false);
+    await adult.logout();
+    assert.equal(ui.render().session, null);
+
+    ui.selectServerSession({
+      ...ui.session,
+      access_token: "second",
+      user: { id: 2, name: "Second", age_band: "16-17", teen_restricted: true },
+    });
+    await ui.render().authenticate("second@example.test", "fixture-not-a-password");
+    const teen = ui.render();
+    assert.equal(teen.session.user.id, 2);
+    assert.equal(requiresPrivateWorkspace(teen.session.user), true);
+    const requirements = registrationRequirements({
+      contract: "eligibility-v2",
+      policy_version: "2026-12-11",
+      minimum_age: 13,
+    })!;
+    const dateNow = new Date("2026-12-11T12:00:00Z");
+    const declaration = ageDeclaration(requirements, "2009-12-11", true, dateNow);
+    await assert.rejects(() => teen.confirmAge(declaration), /unavailable/);
+
+    await teen.logout();
+    assert.equal(ui.render().session, null);
+    const result = await ui.render().authenticate("register@example.test", "fixture-not-a-password", {
+      name: " Registration ",
+      declaration,
+    });
+    assert.deepEqual(result, { verificationMessage: "Verify your email." });
+    assert.deepEqual(ui.calls.at(-1), {
+      path: "/api/mobile/auth/register",
+      body: { email: "register@example.test", password: "fixture-not-a-password", name: "Registration",
+        eligibility_contract: "eligibility-v2", date_of_birth: "2009-12-11",
+        accepted_policies: true, policy_version: "2026-12-11" },
+    });
+    assert.equal(ui.render().session, null);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("confirming an unknown age refreshes permissions for only the current signed-in account", async () => {
+  const ui = providerUI();
+  try {
+    ui.selectServerSession({
+      ...ui.session, user: { ...ui.session.user, age_band: "unknown", teen_restricted: true },
+    });
+    const unknown = await restored(ui);
+    await unknown.confirmAge({
+      eligibility_contract: "eligibility-v2",
+      date_of_birth: "1980-12-11",
+      accepted_policies: true,
+      policy_version: "2026-12-11",
+    });
+    assert.deepEqual(ui.calls.slice(-2).map(({path}) => path), ["/api/auth/confirm-age", "/api/me"]);
+    assert.equal(ui.render().session.user.age_band, "18+");
+    assert.equal(ui.render().session.user.teen_restricted, false);
   } finally {
     ui.unmount();
   }

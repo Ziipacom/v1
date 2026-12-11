@@ -18,6 +18,7 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, 
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
 from app import Base, User, current_user, db, guard, settings
+from teen_access import enforce_known_viewer
 
 
 class LiveSettings(BaseSettings):
@@ -233,6 +234,10 @@ def public_action_owner(session, owner_id):
     if owner is None:
         raise HTTPException(401, 'The Ziipa account no longer exists.')
     from admin_services import require_mutations_open
+    from age_policy import is_restricted
+    from teen_access import PRIVATE_MESSAGE
+    if is_restricted(session, owner):
+        raise HTTPException(403, PRIVATE_MESSAGE)
     require_mutations_open(session, owner)
     return owner
 
@@ -330,8 +335,7 @@ async def refresh_stream(row):
             row.status = 'unknown'
         raise
 
-
-@router.get('/config')
+@router.get('/config', dependencies=[Depends(enforce_known_viewer)])
 def live_config():
     ready = configured()
     retired = livepeer_studio_retired()
@@ -687,7 +691,9 @@ def public_visible(session, row, viewer, discovery=False):
     from account_services import AccountState, PrivacyInput
     from creator import prefs_for
     owner = session.get(User, row.owner_id)
-    if not owner or not account_is_active(session, row.owner_id):
+    from age_policy import is_restricted
+    if (not owner or not account_is_active(session, row.owner_id)
+            or is_restricted(session, owner) or (viewer is not None and is_restricted(session, viewer))):
         return False
     account = session.get(AccountState, owner.id)
     privacy = PrivacyInput(**(account.privacy or {})) if account else PrivacyInput()

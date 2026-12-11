@@ -936,6 +936,12 @@ function ConversationPanel({
   );
 }
 
+export function FeedbackToZiipa({ onClose }: { onClose: () => void }) {
+  const { api } = useZiipa();
+  const drafts = useInboxDrafts(api);
+  return <FeedbackPanel api={api} drafts={drafts} onClose={onClose} />;
+}
+
 function FeedbackPanel({
   api,
   drafts,
