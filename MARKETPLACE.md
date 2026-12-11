@@ -72,10 +72,28 @@ continues to reflect actual server receipts.
 3. Review commercial privacy/marketplace terms and SDK privacy declarations. The existing limited beta notice has not been changed to authorize new commercial processing.
 4. Configure approved Apple/Google subscription products, merchant agreements, tax/banking details and sandbox testers. Create or connect RevenueCat only after its terms, fee threshold and data processing are approved. Use the restore policy that retains purchases with the original Ziipa account; do not silently transfer subscriptions between unrelated accounts.
 5. Configure web billing with an approved provider and verified webhook. No card details should pass through Ziipa's API.
-6. Configure the Apple, Google Play and web apps under the same RevenueCat project. Put the reviewed monthly products in the current offering on each platform. Set the matching public SDK keys, the server-only `BILLING_REVENUECAT_SECRET`, and a webhook authorization value of at least 32 characters. Map each distinct provider product ID to `storage_10` or `storage_50` in `BILLING_PRODUCT_PLANS` and to `ios`, `android`, or `web` in `BILLING_PRODUCT_PLATFORMS`. Use `product_id:base_plan_id` for Google Play subscriptions with base plans. Point RevenueCat to `/api/services/webhooks/revenuecat` on the API origin. Keep `BILLING_ALLOW_SANDBOX=false` in production and use isolated staging for sandbox grants.
+6. Configure the Apple, Google Play and web apps under the same RevenueCat project. Put the reviewed monthly products in the current offering on each platform. Set the matching public SDK keys, the server-only `BILLING_REVENUECAT_SECRET`, and a webhook authorization value of at least 32 characters. Map each distinct provider product ID to `storage_2`, `storage_10` or `storage_50` in `BILLING_PRODUCT_PLANS` and to `ios`, `android`, or `web` in `BILLING_PRODUCT_PLATFORMS`. Use `product_id:base_plan_id` for Google Play subscriptions with base plans. Point RevenueCat to `/api/services/webhooks/revenuecat` on the API origin. Keep `BILLING_ALLOW_SANDBOX=false` in production and use isolated staging for sandbox grants.
 7. Run purchases, cancellation/expiry/refund, restore, offline retry, identity switch, provider outage and cross-device entitlement tests with real sandbox providers. Current automated verification uses deterministic provider fixtures; it is not live payment acceptance.
 8. Build and test new native binaries containing the purchase SDK. JS exports and type checks do not prove native signing/compilation or device purchase acceptance. Keep the existing iPhone limited beta purchase lock until a reviewed commercial build is intended.
 9. Apply additive migration `20261028_0014`, deploy the shared source, and ship matching native builds as one reviewed release. Nothing in this document authorizes a new deploy key or changes the existing release.
+
+## First storage subscription review
+
+Prepare and test the exact 2 GiB launch product in the signed native review build.
+Apple and Google can supply sandbox receipts for the configured production SKU
+during review. Leave all general sandbox flags off. Set
+`BILLING_STORE_REVIEW_ENABLED=true` with the dedicated Ziipa reviewer account IDs
+in `BILLING_STORE_REVIEW_USER_IDS`. Put the verified native product IDs in
+`BILLING_STORE_REVIEW_PRODUCTS`, keyed by `ios` and `android`. Use the same exact
+keys in the existing product plan and platform maps, including the base-plan
+suffix on Google Play. A single native platform may be configured first.
+
+During the review window, only those accounts can start the mapped native
+checkout. Existing customers can still restore their purchases. Document the
+reviewer account and sandbox purchase path in the store review fields.
+
+Before opening public checkout, verify that capacity for each subscriber can
+be reserved within the shared project storage limit.
 
 ## Promote presentation
 

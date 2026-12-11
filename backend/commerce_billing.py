@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import hmac
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 import uuid
 
@@ -57,6 +57,9 @@ class BillingSettings(BaseSettings):
     product_plans: dict[str, str] = Field(default_factory=dict)
     # Legacy mapped products may still be verified. Checkout needs a reviewed platform.
     product_platforms: dict[str, Platform] = Field(default_factory=dict)
+    store_review_enabled: bool = False
+    store_review_user_ids: set[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=set)
+    store_review_products: dict[Literal['ios', 'android'], str] = Field(default_factory=dict)
     test_store_enabled: bool = False
     test_store_public_key: str = ''
     test_store_product_id: str = ''
@@ -178,12 +181,12 @@ def live_storage_product(product, plan):
     )
 
 
-def checkout_products(platform: Platform):
+def checkout_products(platform: Platform, owner_id: int | None):
+    key = store_public_key(platform)
     if (test_mode() or storekit_sandbox_mode()
-            or not (store_enabled() and store_public_key(platform)
-                    and config.storage_upgrades_enabled and webhook_configured())):
+            or not (store_enabled() and key and config.storage_upgrades_enabled and webhook_configured())):
         return {}
-    return {
+    products = {
         product: plan
         for product, plan in config.product_plans.items()
         if (product and product not in (config.test_store_product_id, STOREKIT_SANDBOX_PRODUCT)
@@ -191,6 +194,20 @@ def checkout_products(platform: Platform):
             and live_storage_product(product, plan)
             and plan_fits_capacity(plan))
     }
+    if not config.store_review_enabled:
+        return products
+    # An incomplete review configuration must never fall through to public checkout.
+    secret = config.revenuecat_secret
+    product = config.store_review_products.get(platform)
+    if (app_settings.environment.strip().lower() != 'production'
+            or type(owner_id) is not int or owner_id not in config.store_review_user_ids
+            or platform not in ('ios', 'android')
+            or config.allow_sandbox or config.test_store_enabled or config.storekit_sandbox_enabled
+            or not (len(key) > 5 and key == key.strip()
+                    and secret.startswith('sk_') and len(secret) > 3 and secret == secret.strip())
+            or not product or product != product.strip() or products.get(product) != TEST_STORAGE_PLAN):
+        return {}
+    return {product: TEST_STORAGE_PLAN}
 
 
 def account(session, owner_id):
@@ -232,11 +249,16 @@ def grant_plan(product, store, sandbox, owner_id):
         return None
     plan = config.product_plans.get(product)
     if plan == TEST_STORAGE_PLAN:
-        if (not test_mode() and not sandbox and live_storage_product(product, plan)
-                and config.product_platforms.get(product) == STORE_PLATFORM.get(store)):
+        platform = STORE_PLATFORM.get(store)
+        if (test_mode() or not live_storage_product(product, plan)
+                or config.product_platforms.get(product) != platform):
+            return None
+        if not sandbox or (config.store_review_enabled and platform in ('ios', 'android')
+                           and checkout_products(platform, owner_id).get(product) == plan):
             return plan
         return None
-    if plan in PLANS and plan not in ('free', TEST_STORAGE_PLAN) and (config.allow_sandbox or not sandbox):
+    if (plan in PLANS and plan != 'free'
+            and (not sandbox or (config.allow_sandbox and not config.store_review_enabled))):
         return plan
     return None
 
@@ -404,7 +426,7 @@ def status(session, user):
         checkout_environment = STOREKIT_SANDBOX if storekit else TEST_STORE
     else:
         purchase_plan_ids = {
-            platform: sorted(set(checkout_products(platform).values())) for platform in PLATFORMS
+            platform: sorted(set(checkout_products(platform, user.id).values())) for platform in PLATFORMS
         }
         checkout = [platform for platform in PLATFORMS if purchase_plan_ids[platform]]
         restore = [platform for platform in PLATFORMS if not (test_mode() or storekit_sandbox_mode())
@@ -461,7 +483,7 @@ def purchase_context(data: PurchaseRequest, response: Response, user: User = Dep
     else:
         checkout_environment = 'store'
         key = store_public_key(data.platform) if store_enabled() else ''
-        products = checkout_products(data.platform) if purchase else {}
+        products = checkout_products(data.platform, user.id) if purchase else {}
     if not key or (purchase and not products):
         raise HTTPException(503, 'Purchases are unavailable on this platform.')
     row = account(session, user.id); session.commit()

@@ -53,6 +53,9 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(billing.config, 'web_public_key', '')
     monkeypatch.setattr(billing.config, 'product_plans', {'ziipa_creator_monthly': 'creator'})
     monkeypatch.setattr(billing.config, 'product_platforms', {})
+    monkeypatch.setattr(billing.config, 'store_review_enabled', False)
+    monkeypatch.setattr(billing.config, 'store_review_user_ids', set())
+    monkeypatch.setattr(billing.config, 'store_review_products', {})
     monkeypatch.setattr(billing.config, 'test_store_enabled', False)
     monkeypatch.setattr(billing.config, 'test_store_public_key', '')
     monkeypatch.setattr(billing.config, 'test_store_product_id', '')
@@ -361,6 +364,110 @@ def test_live_two_gib_checkout_lists_exact_platform_plan_and_shares_verified_sto
         assert available_bytes(session, ctx.users[0].id) == 2 * 1024 ** 3
     ctx.actor['id'] = ctx.users[1].id
     assert ctx.client.get('/api/services/catalog').json()['grants'] == []
+
+
+LIVE_REVIEW_PRODUCTS = {'ios': 'ios_storage_2_live', 'android': 'android_storage_2_live:monthly'}
+
+
+def configure_store_review(monkeypatch, reviewer):
+    configure_live_storage_two(monkeypatch)
+    monkeypatch.setattr(core.settings, 'environment', 'production')
+    monkeypatch.setattr(billing.config, 'revenuecat_secret', 'sk_review_fixture')
+    monkeypatch.setattr(billing.config, 'store_review_enabled', True)
+    monkeypatch.setattr(billing.config, 'store_review_user_ids', {reviewer})
+    monkeypatch.setattr(billing.config, 'store_review_products', LIVE_REVIEW_PRODUCTS)
+
+
+@pytest.mark.parametrize(('platform', 'store'), [('ios', 'app_store'), ('android', 'play_store')])
+def test_store_review_verifies_exact_native_sandbox_purchase(ctx, monkeypatch, platform, store):
+    reviewer = ctx.actor['id']
+    configure_store_review(monkeypatch, reviewer)
+    catalog = ctx.client.get('/api/services/catalog').json()
+    assert catalog['purchase_plan_ids'] == {'ios': ['storage_2'], 'android': ['storage_2'], 'web': []}
+    assert catalog['checkout_environment'] == 'store'
+    assert next(plan for plan in catalog['catalog']['plans'] if plan['id'] == 'storage_2')['monthly_price_cents'] == 299
+    route = '/api/services/purchase-context'
+    assert ctx.client.post(route, json={'platform': 'web'}).status_code == 503
+    product = LIVE_REVIEW_PRODUCTS[platform]
+    response = ctx.client.post(route, json={'platform': platform})
+    assert response.status_code == 200
+    assert response.json()['product_plans'] == {product: 'storage_2'}
+    identity = response.json()['app_user_id']
+    payload = provider_value(product, store=store, is_sandbox=True)
+    payload['subscriber']['original_app_user_id'] = identity
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda external_id, **kwargs:
+                        billing.verified_snapshot(payload, external_id=external_id, **kwargs))
+
+    upgraded = ctx.client.post('/api/services/refresh', json={}).json()
+    assert upgraded['storage']['limit_bytes'] == 2 * 1024 ** 3
+    assert [(g['product'], g['store'], g['sandbox']) for g in upgraded['grants']] == [(product, store, True)]
+    assert ctx.client.get('/api/services/catalog').json()['grants'] == upgraded['grants']
+
+    monkeypatch.setattr(billing.config, 'store_review_user_ids', set())
+    revoked = ctx.client.get('/api/services/catalog').json()
+    assert revoked['storage']['limit_bytes'] == 1024 ** 3 and revoked['grants'] == []
+
+
+def test_store_review_keeps_paid_access_and_restore_but_hides_ordinary_checkout(ctx, monkeypatch):
+    configure_store_review(monkeypatch, ctx.actor['id'])
+    ctx.actor['id'] = ctx.users[1].id
+    route = '/api/services/purchase-context'
+    for platform in billing.PLATFORMS:
+        assert ctx.client.post(route, json={'platform': platform}).status_code == 503
+    restore = ctx.client.post(route, json={'platform': 'ios', 'purpose': 'restore'})
+    assert restore.status_code == 200 and restore.json()['product_plans'] == {}
+    payload = provider_value(LIVE_REVIEW_PRODUCTS['ios'])
+    payload['subscriber']['original_app_user_id'] = restore.json()['app_user_id']
+    monkeypatch.setattr(billing, 'fetch_snapshot', lambda external_id, **kwargs:
+                        billing.verified_snapshot(payload, external_id=external_id, **kwargs))
+    paid = ctx.client.post('/api/services/refresh', json={}).json()
+    assert paid['available_platforms'] == []
+    assert paid['restore_platforms'] == list(billing.PLATFORMS)
+    assert paid['storage']['limit_bytes'] == 2 * 1024 ** 3
+    assert [(g['plan'], g['sandbox']) for g in paid['grants']] == [('storage_2', False)]
+    payload['subscriber']['subscriptions'][LIVE_REVIEW_PRODUCTS['ios']]['is_sandbox'] = True
+    assert ctx.client.post('/api/services/refresh', json={}).json()['grants'] == []
+
+
+@pytest.mark.parametrize(('product', 'store', 'changes', 'alias'), [
+    ('ios_storage_10', 'app_store', {}, None),
+    ('web_storage_2_live', 'rc_billing', {}, None),
+    (LIVE_REVIEW_PRODUCTS['android'], 'app_store', {}, None),
+    (LIVE_REVIEW_PRODUCTS['ios'], 'promotional', {}, None),
+    (LIVE_REVIEW_PRODUCTS['ios'], 'app_store', {}, 'ziipa_other'),
+    (LIVE_REVIEW_PRODUCTS['ios'], 'app_store', {}, ''),
+    (LIVE_REVIEW_PRODUCTS['ios'], 'app_store', {'refunded_at': '2026-01-01T00:00:00Z'}, None),
+    (LIVE_REVIEW_PRODUCTS['ios'], 'app_store', {'expires_date': '2025-01-01T00:00:00Z'}, None),
+    (LIVE_REVIEW_PRODUCTS['ios'], 'app_store', {'purchase_date': '2099-01-01T00:00:00Z'}, None),
+])
+def test_store_review_rejects_unrelated_receipts_and_invalid_provider_records(
+        ctx, monkeypatch, product, store, changes, alias):
+    reviewer = ctx.actor['id']
+    configure_store_review(monkeypatch, reviewer)
+    identity = 'ziipa_' + 'a' * 32
+    payload = provider_value(product, store=store, is_sandbox=True, **changes)
+    payload['subscriber']['original_app_user_id'] = identity if alias is None else alias
+    assert billing.verified_snapshot(payload, external_id=identity, owner_id=reviewer) == {'grants': []}
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('store_review_user_ids', set()), ('store_review_products', {}),
+    ('store_review_products', {'ios': 'ios_storage_10'}),
+    ('allow_sandbox', True), ('test_store_enabled', True), ('storekit_sandbox_enabled', True),
+    ('enabled', False), ('storage_upgrades_enabled', False), ('webhook_authorization', ''),
+    ('revenuecat_secret', 'invalid'), ('ios_public_key', 'appl_'),
+])
+def test_store_review_fails_closed_without_its_purchase_gates(ctx, monkeypatch, field, value):
+    reviewer = ctx.actor['id']
+    configure_store_review(monkeypatch, reviewer)
+    monkeypatch.setattr(billing.config, field, value)
+    route = '/api/services/purchase-context'
+    assert ctx.client.post(route, json={'platform': 'ios'}).status_code == 503
+    assert ctx.client.get('/api/services/catalog').json()['purchase_plan_ids']['ios'] == []
+    identity = 'ziipa_' + 'a' * 32
+    payload = provider_value(LIVE_REVIEW_PRODUCTS['ios'], is_sandbox=True)
+    payload['subscriber']['original_app_user_id'] = identity
+    assert billing.verified_snapshot(payload, external_id=identity, owner_id=reviewer) == {'grants': []}
 
 
 @pytest.mark.parametrize('gate', ['enabled', 'storage_upgrades_enabled', 'revenuecat_secret',
