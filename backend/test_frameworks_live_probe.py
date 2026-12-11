@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import SecretStr
 
 import frameworks_live_probe as probe
-from frameworks_live import AUDIENCE, CLAIM, GRAPHQL, FrameWorks, FrameWorksConfig, ProbeError
+from frameworks_live import AUDIENCE, CLAIM, GRAPHQL, FrameWorks, FrameWorksConfig, ProbeError, _check_month_to_date
 
 
 def _clock(offset=0):
@@ -18,11 +18,13 @@ def _clock(offset=0):
 
 
 def _status():
-    return {'billingStatus': {'currentTier': {'tierName': 'free', 'basePrice': 0},
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return {'billingStatus': {'currentTier': {'tierName': 'free', 'basePrice': 0, 'billingPeriod': 'monthly'},
                               'collectionReady': False, 'outstandingAmount': 0,
                               'subscription': {'tenantId': 'tenant-1', 'automaticPrepaidUsage': False},
-                              'liveUsage': {'tenantId': 'tenant-1', 'periodStart': _clock(-3600),
-                                            'periodEnd': _clock(3600), 'viewerHours': 0}},
+                              'invoicePreview': None,
+                              'liveUsage': {'tenantId': 'tenant-1', 'periodStart': month_start.isoformat(),
+                                            'periodEnd': _clock(), 'viewerHours': 0}},
             'billingLifecycle': {'effectiveBasePrice': '0.00', 'pendingTier': None},
             'automaticTopup': {'enabled': False},
             'capabilities': {'observedAt': _clock(), 'clusters': [{'clusterId': 'free-cluster',
@@ -48,6 +50,7 @@ def test_disabled_by_default():
     ('billingStatus', 'collectionReady', True),
     ('billingStatus', 'currentTier', {'tierName': 'production', 'basePrice': 49}),
     ('billingStatus', 'subscription', {'tenantId': 'other', 'automaticPrepaidUsage': False}),
+    ('billingStatus', 'subscription', {'tenantId': 'tenant-1', 'automaticPrepaidUsage': True}),
     ('billingLifecycle', 'effectiveBasePrice', '0.01'),
     ('billingLifecycle', 'pendingTier', {'tierName': 'payg', 'basePrice': 0}),
     ('automaticTopup', 'enabled', True),
@@ -60,6 +63,29 @@ def test_free_checks_require_fresh_unambiguous_verified_state(section, key, valu
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={'data': data}))) as c:
         with pytest.raises(ProbeError):
             FrameWorks(_config(), c).assert_free_route()
+
+
+@pytest.mark.parametrize('preview', [None, {'periodStart': '2026-12-05T00:00:00Z',
+                                           'periodEnd': '2027-01-05T00:00:00Z'}])
+def test_month_to_date_usage_uses_real_billing_start_and_recent_observation(preview):
+    now = datetime(2026, 12, 11, 19, tzinfo=timezone.utc)
+    start = preview['periodStart'] if preview else '2026-12-01T00:00:00Z'
+    usage = {'periodStart': start, 'periodEnd': '2026-12-11T18:59:59Z', 'viewerHours': 1}
+    _check_month_to_date({'invoicePreview': preview}, usage, now)
+
+
+@pytest.mark.parametrize(('key', 'invalid'), [
+    ('periodStart', '2026-12-11T18:48:01Z'),  # Fresh, partial period.
+    ('periodEnd', '2026-12-11T18:58:00Z'),  # Stale provider observation.
+    ('periodEnd', '2027-01-01T00:00:00Z'),  # Billing boundary is not an observation.
+    ('viewerHours', 167),  # Includes more than the month's Free allowance.
+])
+def test_month_to_date_usage_must_cover_full_period_and_have_allowance(key, invalid):
+    now = datetime(2026, 12, 11, 19, tzinfo=timezone.utc)
+    usage = {'periodStart': '2026-12-01T00:00:00Z', 'periodEnd': '2026-12-11T18:59:59Z', 'viewerHours': 1}
+    usage[key] = invalid
+    with pytest.raises(ProbeError, match='viewing allowance'):
+        _check_month_to_date({'invoicePreview': None}, usage, now)
 
 
 class FakeGateway:

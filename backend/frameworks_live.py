@@ -1,7 +1,7 @@
 """FrameWorks control plane for the synthetic Live probe, separate from Studio rows."""
 import base64
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -27,9 +27,10 @@ MAX_CONTROL_BYTES = 128 * 1024
 
 FREE_STATUS = '''query ZiipaFreeStatus {
   billingStatus {
-    currentTier { tierName basePrice }
+    currentTier { tierName basePrice billingPeriod }
     collectionReady outstandingAmount
     subscription { tenantId automaticPrepaidUsage }
+    invoicePreview { periodStart periodEnd }
     liveUsage { tenantId periodStart periodEnd viewerHours }
   }
   billingLifecycle { effectiveBasePrice pendingTier { tierName basePrice } }
@@ -197,6 +198,27 @@ def _timestamp(value):
         raise ProbeError('FrameWorks returned an invalid observation timestamp.') from None
 
 
+def _check_month_to_date(billing, usage, current):
+    if 'invoicePreview' not in billing:
+        raise ProbeError('FrameWorks did not verify the current billing period.')
+    preview = billing['invoicePreview']
+    if preview is None:
+        # FrameWorks uses the current UTC calendar month until there is an
+        # invoice preview. Analytics ends at the time of the provider request.
+        start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        end = (start + timedelta(days=32)).replace(day=1)
+    else:
+        preview = _object(preview)
+        start = _timestamp(preview.get('periodStart'))
+        end = _timestamp(preview.get('periodEnd'))
+    observed = _timestamp(usage.get('periodEnd'))
+    if (not start <= current < end or end - start > timedelta(days=32)
+            or _timestamp(usage.get('periodStart')) != start or not start < observed <= end
+            or not -15 <= (current - observed).total_seconds() <= 90
+            or _number(usage.get('viewerHours')) * 60 >= 9999):
+        raise ProbeError('The current Free viewing allowance could not be confirmed.')
+
+
 def transport():
     return httpx.Client(timeout=httpx.Timeout(6, connect=3), trust_env=False, follow_redirects=False)
 
@@ -238,18 +260,18 @@ class FrameWorks:
         pending = lifecycle.get('pendingTier')
         if (subscription.get('tenantId') != self.config.tenant_id
                 or usage.get('tenantId') != self.config.tenant_id
-                or tier.get('tierName') != 'free' or _number(tier.get('basePrice')) != 0
+                or tier.get('tierName') != 'free' or tier.get('billingPeriod') != 'monthly'
+                or _number(tier.get('basePrice')) != 0
                 or _number(lifecycle.get('effectiveBasePrice')) != 0
                 or _number(billing.get('outstandingAmount')) != 0
                 or 'pendingTier' not in lifecycle or pending is not None
                 or billing.get('collectionReady') is not False
-                or subscription.get('automaticPrepaidUsage') is not False
                 or _object(result.get('automaticTopup')).get('enabled') is not False):
             raise ProbeError('The configured tenant is not verified on the zero-charge Free plan.')
+        if subscription.get('automaticPrepaidUsage') is not False:
+            raise ProbeError('FrameWorks must confirm Free is selected with automatic prepaid activation off.')
         current = datetime.now(timezone.utc)
-        if (not _timestamp(usage.get('periodStart')) <= current < _timestamp(usage.get('periodEnd'))
-                or _number(usage.get('viewerHours')) * 60 >= 9999):
-            raise ProbeError('The current Free viewing allowance could not be confirmed.')
+        _check_month_to_date(billing, usage, current)
         caps = _object(result.get('capabilities'))
         clusters = caps.get('clusters')
         age = (current - _timestamp(caps.get('observedAt'))).total_seconds()
