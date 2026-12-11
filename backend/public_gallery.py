@@ -22,8 +22,10 @@ from creator import (ALLOWED_MEDIA, PROFILE_COVER_SAMPLES, CreatorItem, CreatorM
                      _profile_image_bytes, _profile_media, _profile_state)
 from storage_services import LocalStorage, R2Storage, object_key, storage
 
+from teen_access import enforce_known_viewer
+
 owner_router = APIRouter(prefix='/api/creator/gallery', dependencies=[Depends(current_user)])
-public_router = APIRouter(prefix='/api/public/galleries', dependencies=[Depends(guard)])
+public_router = APIRouter(prefix='/api/public/galleries', dependencies=[Depends(guard), Depends(enforce_known_viewer)])
 NO_STORE = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer'}
 MAX_MEDIA_BYTES = 100 * 1024 * 1024
@@ -82,6 +84,9 @@ class GalleryRevision(BaseModel):
 
 
 def public_profile(session, owner_id):
+    from teen_access import restricted_account
+    if restricted_account(session, owner_id):
+        return False
     state = session.get(AccountState, owner_id, populate_existing=True)
     try:
         return PrivacyInput(**(state.privacy or {})).profile_visibility == 'public' if state else True

@@ -20,6 +20,7 @@ from web3.exceptions import TransactionNotFound
 from web3.logs import DISCARD
 
 from app import Base, User, cache, current_user, db, guard
+from teen_access import enforce_known_viewer
 import creator
 import web3_services as svc
 
@@ -124,8 +125,7 @@ def intent_json(row):
     return dict(id=row.id, kind=row.kind, chain_id=row.chain_id, transaction=row.transaction, summary=row.summary,
                 status=row.status, tx_hash=row.tx_hash or row.result.get('unverified_tx_hash'), result=row.result, created_at=row.created_at.isoformat())
 
-
-@router.get('/config')
+@router.get('/config', dependencies=[Depends(enforce_known_viewer)])
 def configuration():
     storage = ('public_ipfs' if svc.config.ipfs_public else
                'pinata_ipfs' if svc.config.pinata_jwt else 'local_ipfs')

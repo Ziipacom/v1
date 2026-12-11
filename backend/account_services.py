@@ -181,6 +181,10 @@ def reset_password(data: ResetInput, session: Session = Depends(db)):
 
 @router.get('/api/account/privacy')
 def get_privacy(user: User = Depends(current_user), session: Session = Depends(db)):
+    from age_policy import is_restricted
+    from teen_access import PRIVATE_PRIVACY
+    if is_restricted(session, user):
+        return dict(PRIVATE_PRIVACY)
     row = state_for(session, user)
     session.commit()
     return PrivacyInput(**(row.privacy or {})).model_dump()
@@ -188,8 +192,12 @@ def get_privacy(user: User = Depends(current_user), session: Session = Depends(d
 
 @router.post('/api/account/privacy', dependencies=[Depends(guard)])
 async def update_privacy(data: PrivacyInput, user: User = Depends(current_user), session: Session = Depends(db)):
+    from age_policy import is_restricted
     from creator import _locked_preferences, CreatorPreferences
+    from teen_access import PRIVATE_PRIVACY
     prefs = _locked_preferences(session, user)
+    if is_restricted(session, user):
+        data = data.model_copy(update=PRIVATE_PRIVACY)
     if prefs is None:
         prefs = CreatorPreferences(owner_id=user.id, data={}); session.add(prefs)
     if data.profile_visibility != 'public' or not data.discoverable:

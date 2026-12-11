@@ -171,7 +171,11 @@ def conversations(response: Response, user: User = Depends(current_user), sessio
         .group_by(InboxMessage.sender_id)).all())
     quotes = quoted_messages(session, [row[0] for row in rows])
     output = []
+    from age_policy import restricted_user_ids
+    restricted_ids = restricted_user_ids(session, (peer.id for _, peer, _ in rows))
     for message, peer, preferences in rows:
+        if peer.id in restricted_ids:
+            continue
         theirs = creator.PreferencesInput(**preferences.data) if preferences else creator.PreferencesInput()
         if user.id in theirs.blocked_user_ids or user.name in theirs.blocked_creators:
             continue

@@ -232,6 +232,9 @@ def get_post(item_id: uuid.UUID, response: Response, user: User = Depends(curren
     if not row or (row.owner_id != user.id and not visible_item(session, user, row)):
         raise HTTPException(404, 'Creation not found.')
     response.headers.update(NO_STORE)
+    from age_policy import is_restricted
+    if is_restricted(session, user):
+        return creator.serialize_private_item(row, session, user)
     return creator.serialize_item(row, session, viewer_id=user.id)
 
 

@@ -1,3 +1,5 @@
+import type { AgeBand } from "./age-eligibility";
+
 export type Category = "video" | "music" | "games" | "live" | "nft" | "store";
 export type Caption = { start: number; end: number; text: string };
 export type TimelineClip = {
@@ -156,6 +158,8 @@ export type User = {
   role?: "member" | "moderator" | "admin" | "owner";
   is_admin?: boolean;
   account_status?: "active" | "suspended";
+  age_band?: AgeBand;
+  teen_restricted?: boolean;
 };
 export type Session = { access_token: string; expires_at: string; user: User };
 export type Comment = {

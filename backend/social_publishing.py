@@ -594,6 +594,10 @@ def _enforce_actor(session, owner_id, *, mutation=False):
     if not account_is_active(session, owner_id):
         raise HTTPException(403, 'This account is suspended or unavailable. No provider action was started.')
     user = session.get(User, owner_id, populate_existing=True)
+    from age_policy import is_restricted
+    from teen_access import PRIVATE_MESSAGE
+    if is_restricted(session, user):
+        raise HTTPException(403, PRIVATE_MESSAGE)
     (require_mutations_open if mutation else enforce_account_active)(session, user)
 
 
@@ -877,7 +881,9 @@ def tiktok_pull_media(token: str, request: Request, session: Session = Depends(d
         job = session.get(PublishingJob, record['job_id'])
         grant = grant_for(session, record['owner_id'], 'tiktok')
         from admin_services import account_is_active
-        if (not account_is_active(session, record['owner_id']) or not job or job.owner_id != record['owner_id']
+        from teen_access import restricted_account
+        if (not account_is_active(session, record['owner_id']) or restricted_account(session, record['owner_id'])
+                or not job or job.owner_id != record['owner_id']
                 or job.provider != 'tiktok' or job.status not in ('sending', 'processing', 'uncertain')
                 or job.provider_data.get('stage') not in ('init_started', 'processing')
                 or not grant or grant.id != record['grant_id'] or grant.status != 'authorized'

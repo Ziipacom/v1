@@ -170,6 +170,10 @@ def _authority(session, project, *, lock=False, seen=None, mutation=True, viewer
     if owner is None:
         raise HTTPException(409, 'The project owner is unavailable.')
     if mutation:
+        from age_policy import is_restricted
+        from teen_access import PRIVATE_MESSAGE
+        if is_restricted(session, owner):
+            raise HTTPException(403, PRIVATE_MESSAGE)
         require_mutations_open(session, owner)
     source = visible_item(session, project.parent_id, project.owner_id, lock=lock)
     if viewer_id is not None and not _visible(session, source, viewer_id):

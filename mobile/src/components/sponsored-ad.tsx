@@ -5,6 +5,7 @@ import Constants from "expo-constants";
 import type { NativeAd } from "react-native-google-mobile-ads";
 import { Action } from "./ui";
 import { useZiipa } from "../provider";
+import { requiresPrivateWorkspace } from "../lib/age-eligibility";
 import { color, styles, useTheme } from "../theme";
 
 type AdsSdk = typeof import("react-native-google-mobile-ads");
@@ -113,11 +114,13 @@ function useServingPermission(active: boolean) {
 }
 
 export function AdPrivacyOptions() {
+  const { session } = useZiipa();
+  const restricted = requiresPrivateWorkspace(session?.user);
   const { sdk, privacyRequired } = useSyncExternalStore(subscribe, getConsent);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if ((!testAdsEnabled && !releaseAdsEnabled) || sdk) return;
+    if (restricted || (!testAdsEnabled && !releaseAdsEnabled) || sdk) return;
     let active = true;
     void (async () => {
       const adsSdk = await import("react-native-google-mobile-ads");
@@ -126,8 +129,8 @@ export function AdPrivacyOptions() {
         updateConsent(adsSdk, { ...info, canRequestAds: false });
     })().catch(() => {});
     return () => { active = false; };
-  }, [sdk]);
-  if (!sdk || !privacyRequired) return null;
+  }, [restricted, sdk]);
+  if (restricted || !sdk || !privacyRequired) return null;
   async function openOptions(adsSdk: AdsSdk) {
     setBusy(true);
     setFailed(false);
@@ -154,6 +157,7 @@ export function AdPrivacyOptions() {
 
 /** Load a single sponsored ad while the placement is eligible and visible. */
 export function useSponsoredAd(placement: Placement, eligible: boolean) {
+  const { session } = useZiipa();
   const focused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   useEffect(() => {
@@ -161,7 +165,7 @@ export function useSponsoredAd(placement: Placement, eligible: boolean) {
     const listener = AppState.addEventListener("change", (state) => setForeground(state === "active"));
     return () => listener.remove();
   }, []);
-  const active = eligible && focused && foreground;
+  const active = eligible && focused && foreground && !requiresPrivateWorkspace(session?.user);
   const permitted = useServingPermission(active);
   const enabled = active && (testAdsEnabled || permitted);
   const { sdk, canRequestAds } = useSyncExternalStore(subscribe, getConsent);

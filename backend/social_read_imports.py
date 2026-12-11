@@ -232,7 +232,8 @@ def delete_account_metadata(session, owner_id):
 def enforce_owner(session, owner_id):
     from admin_services import account_is_active, require_mutations_open
     owner = session.get(User, owner_id, populate_existing=True)
-    if not owner or not account_is_active(session, owner_id):
+    from age_policy import is_restricted
+    if not owner or not account_is_active(session, owner_id) or is_restricted(session, owner):
         raise HTTPException(403, 'The Ziipa account is unavailable. No import was started.')
     require_mutations_open(session, owner)
     return owner

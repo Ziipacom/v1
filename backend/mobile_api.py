@@ -12,7 +12,9 @@ from sqlalchemy import ForeignKey, String, DateTime, select, delete, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
-from app import Base, User, Waitlist, Register, Login, db, cache, passwords, DUMMY_HASH, current_user, guard, settings
+from age_policy import LEGACY_ADULT_POLICY_VERSION, access_band, add_attestation, private_age_fields, signup_band
+from app import (AccountAgeAttestation, Base, DUMMY_HASH, EligibilityRegister, Login, Register, User,
+                 Waitlist, cache, current_user, db, guard, passwords, settings)
 from account_services import (AccountState, AccountToken, forget_session, remember_session,
                               revoke_user_sessions, send_verification, session_key, state_for)
 import creator
@@ -21,7 +23,7 @@ from storage_services import LocalStorage, storage
 
 router = APIRouter()
 TOKEN_TTL = 7 * 24 * 3600
-POLICY_VERSION = '2026-08-31'
+POLICY_VERSION = LEGACY_ADULT_POLICY_VERSION
 
 
 class PolicyAcceptance(Base):
@@ -82,7 +84,13 @@ def native_session(user, session):
     role = admin_role(session, user)
     token = secrets.token_urlsafe(32)
     remember_session(user.id, session_key('mobile_session:', token), TOKEN_TTL)
-    return {'access_token': token, 'token_type': 'Bearer', 'expires_at': (datetime.now(timezone.utc) + timedelta(seconds=TOKEN_TTL)).isoformat(), 'user': {'id': user.id, 'name': user.name, 'email': user.email, 'role': role, 'account_status': 'active', 'is_admin': role in {'owner', 'admin'}, 'is_moderator': role in {'owner', 'admin', 'moderator'}}}
+    return {
+        'access_token': token, 'token_type': 'Bearer',
+        'expires_at': (datetime.now(timezone.utc) + timedelta(seconds=TOKEN_TTL)).isoformat(),
+        'user': {'id': user.id, 'name': user.name, 'email': user.email, 'role': role,
+                 'account_status': 'active', 'is_admin': role in {'owner', 'admin'},
+                 'is_moderator': role in {'owner', 'admin', 'moderator'}, **private_age_fields(session, user)},
+    }
 
 
 @router.get('/api/mobile/ads/{platform}')
@@ -91,20 +99,22 @@ def mobile_ads(platform: Literal['android', 'ios'], user: User = Depends(current
     enabled = settings.admob_android_serving if platform == 'android' else settings.admob_ios_serving
     if not enabled or settings.environment != 'production':
         return {'enabled': False}
-    # This version's native registration explicitly required an 18+ attestation.
-    acceptance = session.get(PolicyAcceptance, user.id)
-    return {'enabled': bool(acceptance and acceptance.version == '2026-08-31')}
+    return {'enabled': access_band(session, user) == '18+'}
 
 
 @router.post('/api/mobile/auth/register', status_code=201, dependencies=[Depends(guard)])
-def register_native(data: NativeRegister, session: Session = Depends(db)):
+def register_native(data: EligibilityRegister | NativeRegister, session: Session = Depends(db)):
     from admin_services import require_registration_open
     require_registration_open(session)
+    band = signup_band(data)
     user = User(name=data.name.strip(), email=str(data.email).lower(), password_hash=passwords.hash(data.password))
     session.add(user)
     try:
         session.flush()
-        session.add(PolicyAcceptance(owner_id=user.id, version=POLICY_VERSION))
+        if band is None:
+            session.add(PolicyAcceptance(owner_id=user.id, version=POLICY_VERSION))
+        else:
+            add_attestation(session, user, band)
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -289,7 +299,8 @@ async def delete_account(data: DeleteAccount, user: User = Depends(current_user)
     delete_account_comments(session, user.id, item_ids)
     session.execute(delete(creator.CreatorDistribution).where(creator.CreatorDistribution.owner_id == user.id))
     session.execute(delete(creator.CreatorConnection).where(creator.CreatorConnection.owner_id == user.id))
-    for model in (CreatorItem, CreatorMedia, CreatorFeed, CreatorPreferences, PendingUpload, PolicyAcceptance, AccountState, AccountToken):
+    for model in (CreatorItem, CreatorMedia, CreatorFeed, CreatorPreferences, PendingUpload, PolicyAcceptance,
+                  AccountAgeAttestation, AccountState, AccountToken):
         session.execute(delete(model).where(model.owner_id == user.id))
     session.execute(delete(Waitlist).where(Waitlist.email == user.email))
     session.delete(user)

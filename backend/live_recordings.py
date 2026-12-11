@@ -143,6 +143,9 @@ def policy_receipt(stream_id, row):
 
 
 def valid_authority(session, row):
+    from teen_access import restricted_account
+    if restricted_account(session, row.owner_id):
+        return False
     stream = session.get(LiveStream, row.stream_id)
     policy = session.get(RecordingAutomation, row.stream_id)
     return bool(stream and stream.owner_id == row.owner_id and stream.record

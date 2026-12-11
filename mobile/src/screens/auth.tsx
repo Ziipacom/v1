@@ -7,18 +7,19 @@ import {
   ScrollView,
   Text,
   View,
-  Switch,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { ArrowUpRight, Eye, EyeOff, Play, Sparkles } from "lucide-react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStack } from "../lib/types";
-import { color, font, styles } from "../theme";
+import { color, styles } from "../theme";
 import { Action, Field, Logo, Notice } from "../components/ui";
 import { useZiipa } from "../provider";
 import { demoEnabled, limitedStoreBeta } from "../lib/config";
 import { request } from "../lib/api";
+import { AgeOnboarding } from "../components/age-onboarding";
+import type { AgeDeclaration } from "../lib/age-eligibility";
 
 export function WelcomeScreen({
   navigation,
@@ -100,18 +101,13 @@ export function LoginScreen({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [accepted, setAccepted] = useState(false);
-  const [adult, setAdult] = useState(false);
+  const [declaration, setDeclaration] = useState<AgeDeclaration | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
   const { authenticate } = useZiipa();
   async function submit() {
-    if (register && (!accepted || !adult)) {
-      setError(
-        "Confirm your age and accept the community rules and terms to continue.",
-      );
-      return;
-    }
+    if (register && !declaration) return;
     if (
       !email.trim() ||
       !password ||
@@ -126,7 +122,14 @@ export function LoginScreen({
     setBusy(true);
     setError("");
     try {
-      await authenticate(email, password, register ? name : undefined);
+      setStatus("");
+      const outcome = await authenticate(email, password, register && declaration ? { name, declaration } : undefined);
+      if (outcome) {
+        setDeclaration(null);
+        setRegister(false);
+        setPassword("");
+        setStatus(outcome.verificationMessage);
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -155,106 +158,72 @@ export function LoginScreen({
               : "Sign in with the account you use in the Ziipa portal."}
           </Text>
         </View>
-        {register && (
-          <Field
-            label="Your name"
-            value={name}
-            onChangeText={setName}
-            maxLength={100}
-            autoComplete="name"
-            editable={!busy}
-          />
-        )}
-        <Field
-          label="Email address"
-          value={email}
-          onChangeText={setEmail}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoComplete="email"
-          textContentType="emailAddress"
-          maxLength={320}
-          editable={!busy}
-        />
-        <View>
-          <Field
-            label={register ? "Password · at least 12 characters" : "Password"}
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry={!showPassword}
-            textContentType={register ? "newPassword" : "password"}
-            autoComplete={register ? "new-password" : "current-password"}
-            autoCapitalize="none"
-            autoCorrect={false}
-            spellCheck={false}
-            maxLength={128}
-            editable={!busy}
-            style={{ minHeight: 48, paddingEnd: 52 }}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={showPassword ? "Hide password" : "Show password"}
-            disabled={busy}
-            onPress={() => setShowPassword((visible) => !visible)}
-            style={{ position: "absolute", end: 2, bottom: 0, height: 48, width: 46, alignItems: "center", justifyContent: "center" }}
-          >
-            {showPassword ? <EyeOff size={20} color={color.text} /> : <Eye size={20} color={color.text} />}
-          </Pressable>
-        </View>
-        {register && (
-          <View style={{ gap: 15 }}>
-            <View style={styles.between}>
-              <Text style={[styles.small, { flex: 1 }]}>
-                I am 18 or older.
-              </Text>
-              <Switch
-                accessibilityLabel="I am 18 or older"
-                value={adult}
-                onValueChange={setAdult}
-                trackColor={{ true: color.purple }}
-                disabled={busy}
+        {!!status && <Text accessibilityLiveRegion="polite" style={styles.small}>{status}</Text>}
+        {register && !declaration ? (
+          <AgeOnboarding onContinue={setDeclaration} onPolicy={(kind) => navigation.navigate("Legal", { kind })} />
+        ) : (
+          <>
+            {register && (
+              <Field
+                label="Your name"
+                value={name}
+                onChangeText={setName}
+                maxLength={100}
+                autoComplete="name"
+                editable={!busy}
               />
-            </View>
-            <View style={styles.between}>
-              <Text style={[styles.small, { flex: 1 }]}>
-                I accept the terms and community rules, and have read the
-                privacy information.
-              </Text>
-              <Switch
-                accessibilityLabel="Accept terms and community rules"
-                value={accepted}
-                onValueChange={setAccepted}
-                trackColor={{ true: color.purple }}
-                disabled={busy}
+            )}
+            <Field
+              label="Email address"
+              value={email}
+              onChangeText={setEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoComplete="email"
+              textContentType="emailAddress"
+              maxLength={320}
+              editable={!busy}
+            />
+            <View>
+              <Field
+                label={register ? "Password · at least 12 characters" : "Password"}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPassword}
+                textContentType={register ? "newPassword" : "password"}
+                autoComplete={register ? "new-password" : "current-password"}
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                maxLength={128}
+                editable={!busy}
+                style={{ minHeight: 48, paddingEnd: 52 }}
               />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+                disabled={busy}
+                onPress={() => setShowPassword((visible) => !visible)}
+                style={{ position: "absolute", end: 2, bottom: 0, height: 48, width: 46, alignItems: "center", justifyContent: "center" }}
+              >
+                {showPassword ? <EyeOff size={20} color={color.text} /> : <Eye size={20} color={color.text} />}
+              </Pressable>
             </View>
-            <View style={[styles.row, { flexWrap: "wrap" }]}>
-              {(["terms", "privacy", "community"] as const).map((kind) => (
-                <Pressable
-                  key={kind}
-                  onPress={() => navigation.navigate("Legal", { kind })}
-                  accessibilityRole="link"
-                  style={{ minHeight: 44, justifyContent: "center" }}
-                >
-                  <Text style={{ color: "#BB94FF", fontFamily: font.medium }}>
-                    {kind === "community"
-                      ? "Community rules"
-                      : kind === "terms"
-                        ? "Terms"
-                        : "Privacy"}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
+            {!!error && <Notice text={error} error />}
+            <Action
+              testID="auth-submit"
+              title={register ? "Create my account" : "Sign in"}
+              onPress={() => void submit()}
+              busy={busy}
+            />
+            {register && <Action
+              title="Change date of birth"
+              secondary
+              disabled={busy}
+              onPress={() => setDeclaration(null)}
+            />}
+          </>
         )}
-        {!!error && <Notice text={error} error />}
-        <Action
-          testID="auth-submit"
-          title={register ? "Create my account" : "Sign in"}
-          onPress={() => void submit()}
-          busy={busy}
-        />
         {!register && (
           <Action
             secondary
@@ -278,6 +247,9 @@ export function LoginScreen({
               : "New to Ziipa? Create an account"
           }
           onPress={() => {
+            setDeclaration(null);
+            setStatus("");
+            setPassword("");
             setRegister(!register);
             setShowPassword(false);
             setError("");

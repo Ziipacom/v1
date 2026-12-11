@@ -20,6 +20,13 @@ def _may_run(session, row):
         row.detail = 'Account suspended. Campaign work is paused; existing approvals and delivery receipts are retained for review.'
         _release(row); session.commit()
         return False
+    from teen_access import restricted_account
+    if restricted_account(session, row.owner_id):
+        row.paused_status = row.status
+        row.status = 'paused'
+        row.detail = 'This account is limited to private Studio. Campaign work is paused.'
+        _release(row); session.commit()
+        return False
     try:
         require_mutations_open(session, session.get(User, row.owner_id))
     except HTTPException as exc:

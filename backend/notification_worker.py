@@ -261,7 +261,8 @@ def current_permission(session, row):
     from admin_services import account_is_active
     device = session.scalar(select(PushDevice).where(PushDevice.id == row.device_id,
         PushDevice.owner_id == row.owner_id).execution_options(populate_existing=True))
-    if not account_is_active(session, row.owner_id):
+    from teen_access import restricted_account
+    if not account_is_active(session, row.owner_id) or restricted_account(session, row.owner_id):
         if device and device.status == 'active':
             service.revoke_device(session, device)
         return device, 'revoked'
