@@ -1,5 +1,6 @@
 import base64
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from urllib.parse import parse_qs
@@ -9,8 +10,10 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import SecretStr
 
+import frameworks_live
 import frameworks_live_probe as probe
-from frameworks_live import AUDIENCE, CLAIM, GRAPHQL, FrameWorks, FrameWorksConfig, ProbeError, _check_month_to_date
+from frameworks_live import (AUDIENCE, CLAIM, GRAPHQL, FrameWorks, FrameWorksConfig, ProbeError,
+                             _check_month_to_date, official_free_cluster)
 
 
 def _clock(offset=0):
@@ -28,9 +31,10 @@ def _status():
             'billingLifecycle': {'effectiveBasePrice': '0.00', 'pendingTier': None},
             'automaticTopup': {'enabled': False},
             'capabilities': {'observedAt': _clock(), 'clusters': [{'clusterId': 'free-cluster',
-                              'role': 'official', 'accessLevel': 'shared',
+                              'clusterName': 'Media EU 1', 'role': 'official', 'accessLevel': 'shared',
                               'media': {'ingest': True, 'playback': True}}]},
-            'streamingConfig': {'officialIngestDomain': 'ingest.frameworks.network',
+            'streamingConfig': {'officialClusterLabel': 'Media EU 1',
+                                'officialIngestDomain': 'ingest.frameworks.network',
                                 'officialEdgeDomain': 'edge.frameworks.network', 'officialPlayDomain': None}}
 
 
@@ -65,6 +69,29 @@ def test_free_checks_require_fresh_unambiguous_verified_state(section, key, valu
             FrameWorks(_config(), c).assert_free_route()
 
 
+@pytest.mark.parametrize(('observation', 'field'), [('usage', 'periodEnd'), ('route', 'observedAt')])
+def test_provider_clock_skew_accepts_21_seconds_and_rejects_31(monkeypatch, observation, field):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2026, 12, 11, 19, tzinfo=tz)
+
+    monkeypatch.setattr(frameworks_live, 'datetime', FixedClock)
+    data = _status()
+    usage = data['billingStatus']['liveUsage']
+    usage.update(periodStart='2026-12-01T00:00:00Z', periodEnd='2026-12-11T19:00:00Z')
+    route = data['capabilities']
+    route['observedAt'] = '2026-12-11T19:00:00Z'
+    dates = usage if observation == 'usage' else route
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={'data': data}))) as c:
+        provider = FrameWorks(_config(), c)
+        dates[field] = '2026-12-11T19:00:21Z'
+        provider.assert_free_route()
+        dates[field] = '2026-12-11T19:00:31Z'
+        with pytest.raises(ProbeError):
+            provider.assert_free_route()
+
+
 @pytest.mark.parametrize('preview', [None, {'periodStart': '2026-12-05T00:00:00Z',
                                            'periodEnd': '2027-01-05T00:00:00Z'}])
 def test_month_to_date_usage_uses_real_billing_start_and_recent_observation(preview):
@@ -86,6 +113,45 @@ def test_month_to_date_usage_must_cover_full_period_and_have_allowance(key, inva
     usage[key] = invalid
     with pytest.raises(ProbeError, match='viewing allowance'):
         _check_month_to_date({'invoicePreview': None}, usage, now)
+
+
+def _preferred_status():
+    data = _status()
+    clusters = data['capabilities']['clusters']
+    clusters[0].update(role='preferred', accessLevel='subscriber')
+    clusters.append(dict(clusters[0], clusterId='other-cluster', clusterName='Media US 1',
+                         role='subscribed', accessLevel='shared'))
+    data['streamingConfig'].update(preferredClusterLabel='Media EU 1',
+                                   ingestDomain='ingest.frameworks.network', edgeDomain='edge.frameworks.network')
+    return data
+
+
+def test_current_hosted_preferred_route_can_match_official_if_manually_pinned():
+    data = _preferred_status()
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={'data': data}))) as c:
+        FrameWorks(_config(), c).assert_free_route()
+        with pytest.raises(ProbeError, match='configured cluster'):
+            FrameWorks(replace(_config(), cluster_id='other-cluster'), c).assert_free_route()
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('preferredClusterLabel', 'Media US 1'), ('ingestDomain', 'other.frameworks.network'),
+    ('edgeDomain', 'other.frameworks.network'),
+])
+def test_preferred_cluster_cannot_use_another_route_alias(field, value):
+    data = _preferred_status()
+    data['streamingConfig'][field] = value
+    with pytest.raises(ProbeError, match='official Free route'):
+        official_free_cluster(data['capabilities'], data['streamingConfig'],
+                              'ingest.frameworks.network', 'edge.frameworks.network')
+
+
+def test_official_cluster_name_collision_is_not_routed():
+    data = _preferred_status()
+    data['capabilities']['clusters'][1]['clusterName'] = 'Media EU 1'
+    with pytest.raises(ProbeError, match='one official Free cluster'):
+        official_free_cluster(data['capabilities'], data['streamingConfig'],
+                              'ingest.frameworks.network', 'edge.frameworks.network')
 
 
 class FakeGateway:

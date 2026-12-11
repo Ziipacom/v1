@@ -24,6 +24,7 @@ PROBE_NAME = re.compile(r'ziipa-synthetic-[0-9a-f]{32}\Z')
 RELAY_ID = re.compile(r'[A-Za-z0-9_:/+=.-]{1,256}\Z')
 PUBLIC_ID = re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
 MAX_CONTROL_BYTES = 128 * 1024
+PROVIDER_CLOCK_SKEW_SECONDS = 30
 
 FREE_STATUS = '''query ZiipaFreeStatus {
   billingStatus {
@@ -35,8 +36,11 @@ FREE_STATUS = '''query ZiipaFreeStatus {
   }
   billingLifecycle { effectiveBasePrice pendingTier { tierName basePrice } }
   automaticTopup { enabled }
-  capabilities { observedAt clusters { clusterId role accessLevel media { ingest playback } } }
-  streamingConfig { officialIngestDomain officialEdgeDomain officialPlayDomain }
+  capabilities { observedAt clusters { clusterId clusterName role accessLevel media { ingest playback } } }
+  streamingConfig {
+    officialClusterLabel officialIngestDomain officialEdgeDomain officialPlayDomain
+    preferredClusterLabel ingestDomain edgeDomain playDomain
+  }
 }'''
 
 STREAM_IDENTITY = 'id streamId playbackId name record ingestMode'
@@ -214,9 +218,42 @@ def _check_month_to_date(billing, usage, current):
     observed = _timestamp(usage.get('periodEnd'))
     if (not start <= current < end or end - start > timedelta(days=32)
             or _timestamp(usage.get('periodStart')) != start or not start < observed <= end
-            or not -15 <= (current - observed).total_seconds() <= 90
+            or not -PROVIDER_CLOCK_SKEW_SECONDS <= (current - observed).total_seconds() <= 90
             or _number(usage.get('viewerHours')) * 60 >= 9999):
         raise ProbeError('The current Free viewing allowance could not be confirmed.')
+
+
+def official_free_cluster(capabilities, domains, ingest_host, playback_host):
+    clusters = _object(capabilities).get('clusters')
+    domains = _object(domains)
+    label = domains.get('officialClusterLabel')
+    if not isinstance(clusters, list) or not isinstance(label, str) or not label:
+        raise ProbeError('FrameWorks did not identify its official Free route.')
+    if (not isinstance(ingest_host, str) or not HOST.fullmatch(ingest_host)
+            or not isinstance(playback_host, str) or not HOST.fullmatch(playback_host)
+            or domains.get('officialIngestDomain') != ingest_host
+            or playback_host not in (domains.get('officialEdgeDomain'), domains.get('officialPlayDomain'))):
+        raise ProbeError('The configured hosts do not match the official Free routes.')
+    matching = [cluster for cluster in clusters if _object(cluster).get('clusterName') == label]
+    if len(matching) != 1:
+        raise ProbeError('FrameWorks did not identify one official Free cluster.')
+    cluster = matching[0]
+    cluster_id = cluster.get('clusterId')
+    if (not isinstance(cluster_id, str) or not RELAY_ID.fullmatch(cluster_id)
+            or sum(entry.get('clusterId') == cluster_id for entry in clusters) != 1
+            or cluster.get('media') != {'ingest': True, 'playback': True}):
+        raise ProbeError('FrameWorks did not confirm an active official Free cluster.')
+    role = cluster.get('role'), cluster.get('accessLevel')
+    if role == ('official', 'shared'):
+        return cluster_id
+    # The provider labels an official cluster as the preferred subscriber route
+    # when both routes refer to the same cluster. Require exact domain evidence.
+    if (role == ('preferred', 'subscriber') and domains.get('preferredClusterLabel') == label
+            and domains.get('ingestDomain') == ingest_host
+            and ((domains.get('officialEdgeDomain') == playback_host == domains.get('edgeDomain'))
+                 or (domains.get('officialPlayDomain') == playback_host == domains.get('playDomain')))):
+        return cluster_id
+    raise ProbeError('FrameWorks did not confirm access to the configured official Free route.')
 
 
 def transport():
@@ -273,19 +310,13 @@ class FrameWorks:
         current = datetime.now(timezone.utc)
         _check_month_to_date(billing, usage, current)
         caps = _object(result.get('capabilities'))
-        clusters = caps.get('clusters')
         age = (current - _timestamp(caps.get('observedAt'))).total_seconds()
-        if not isinstance(clusters, list) or not -15 <= age <= 90:
-            raise ProbeError('The current official shared route is not available.')
-        cluster = next((entry for entry in clusters if isinstance(entry, dict)
-                        and entry.get('clusterId') == self.config.cluster_id), {})
-        if (cluster.get('role') != 'official' or cluster.get('accessLevel') != 'shared'
-                or cluster.get('media') != {'ingest': True, 'playback': True}):
-            raise ProbeError('The configured cluster is not an active official shared route.')
-        domains = _object(result.get('streamingConfig'))
-        if (self.config.ingest_host != domains.get('officialIngestDomain')
-                or self.config.playback_host not in (domains.get('officialEdgeDomain'), domains.get('officialPlayDomain'))):
-            raise ProbeError('The configured hosts do not match the official Free routes.')
+        if not -PROVIDER_CLOCK_SKEW_SECONDS <= age <= 90:
+            raise ProbeError('FrameWorks did not supply a current official route observation.')
+        resolved = official_free_cluster(caps, result.get('streamingConfig'),
+                                         self.config.ingest_host, self.config.playback_host)
+        if resolved != self.config.cluster_id:
+            raise ProbeError('The provider-selected official cluster differs from the configured cluster.')
 
     def create(self, name):
         if not PROBE_NAME.fullmatch(name):
