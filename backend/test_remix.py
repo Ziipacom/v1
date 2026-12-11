@@ -388,7 +388,7 @@ def test_remix_migration_successor_idempotent_and_keeps_parent_tombstones(tmp_pa
     assert scripts.get_revision('20261125_0020').down_revision == '20261125_0019'
     migration.upgrade_database(engine); migration.upgrade_database(engine)
     assert tables.issubset(inspect(engine).get_table_names())
-    assert 'ix_render_jobs_output_media_id' in {i['name'] for i in inspect(engine).get_indexes('render_jobs')}
+    assert ['output_media_id'] in [index['column_names'] for index in inspect(engine).get_indexes(RenderJob.__tablename__)]
     refs = {fk['constrained_columns'][0] for fk in inspect(engine).get_foreign_keys('remix_projects')}
     assert 'parent_id' not in refs and 'root_id' not in refs
     engine.dispose()

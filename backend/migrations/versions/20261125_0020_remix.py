@@ -12,9 +12,15 @@ def upgrade():
     from remix_services import RemixPolicy, RemixProject
     for model in (RemixPolicy, RemixProject):
         model.__table__.create(op.get_bind(), checkfirst=True)
-    indexes = {entry['name'] for entry in inspect(op.get_bind()).get_indexes('render_jobs')}
-    if 'ix_render_jobs_output_media_id' not in indexes:
-        op.create_index('ix_render_jobs_output_media_id', 'render_jobs', ['output_media_id'], unique=False)
+    from render_services import RenderJob
+    bind = op.get_bind()
+    schema = bind.schema_for_object(RenderJob.__table__)
+    inspector = inspect(bind)
+    tables = set(inspector.get_table_names(schema=schema))
+    table = 'render_jobs' if 'render_jobs' in tables else 'render_jobs_v4'
+    indexes = inspector.get_indexes(table, schema=schema)
+    if not any(entry.get('column_names') == ['output_media_id'] for entry in indexes):
+        op.create_index('ix_render_jobs_output_media_id', table, ['output_media_id'], unique=False, schema=schema)
 
 
 def downgrade():

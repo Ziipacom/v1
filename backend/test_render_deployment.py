@@ -140,6 +140,9 @@ def test_worker_scope_changes_with_data_location_but_not_password_rotation(monke
     monkeypatch.setattr(render.settings, 'r2_endpoint_url', 'https://account.r2.cloudflarestorage.com')
     monkeypatch.setattr(render.settings, 'r2_bucket_name', 'private-media')
     original = render.coordination_scope()
+    with monkeypatch.context() as legacy:
+        legacy.setattr(render, 'RENDER_QUEUE_TABLE', 'render_jobs')
+        assert render.coordination_scope() != original
     monkeypatch.setattr(render.settings, 'database_url', 'postgresql://owner:second@db.example.test:5432/ziipa?sslmode=require')
     assert render.coordination_scope() == original
     monkeypatch.setattr(render.settings, 'r2_bucket_name', 'another-bucket')
@@ -211,11 +214,11 @@ def test_fresh_database_and_repeated_upgrade_preserve_rendition_and_calendar_sch
         migration.upgrade_database(engine)
         migration.ensure_schema_ready(engine)
         columns = {name: {column['name'] for column in inspect(engine).get_columns(name)}
-                   for name in ('creation_campaigns', 'campaign_deliveries', 'render_jobs',
+                   for name in ('creation_campaigns', 'campaign_deliveries', render.RENDER_QUEUE_TABLE,
                                 'calendar_events', 'calendar_occurrences')}
         assert {'renditions', 'ziipa_rendition', 'artifacts', 'render_jobs', 'published_items'} <= columns['creation_campaigns']
         assert {'rendition', 'published_item_id'} <= columns['campaign_deliveries']
-        assert {'output_width', 'output_height'} <= columns['render_jobs']
+        assert {'output_width', 'output_height'} <= columns[render.RENDER_QUEUE_TABLE]
         assert {'event_revision', 'starts_at', 'remind_at', 'checklist'} <= columns['calendar_occurrences']
         migration.upgrade_database(engine)
         migration.ensure_schema_ready(engine)

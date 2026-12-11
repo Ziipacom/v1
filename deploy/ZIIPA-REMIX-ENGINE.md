@@ -29,7 +29,7 @@ The executable schema is in `backend/migrations/versions/20261125_0020_remix.py`
 | --- | --- | --- |
 | `remix_policies` | One row per creation | Creator ID, policy revision, allowed audience and individual modes. A save checks the expected revision. |
 | `remix_projects` | Derivative item UUID, with unique owner and request ID | Parent UUID, root UUID, source policy revision, media descriptors, absolute trim in milliseconds, mode, job ID and request digest. Apply records the output media ID and digest. Input and output digests are recorded against the same project. |
-| `render_jobs` | Existing job UUID plus output-media lookup | Schema-four snapshot, state, claim lease, attempts, output dimensions, duration, and the result digest. The protected-media distinction survives deleting the derivative post while its render receipt and media remain. |
+| `render_jobs_v4` | Existing job UUID plus output-media lookup | Schema-four snapshot, state, claim lease, attempts, output dimensions, duration, and the result digest. The protected-media distinction survives deleting the derivative post while its render receipt and media remain. |
 
 Each new edge runs from a derivative to an existing parent. For example, if B stitches A and C reuses B’s sound, B points to A as both parent and root. C points to B as parent and A as root. The parent index supports browsing branches, while the root index groups a whole remix tree. Delivery checks every ancestor using the current viewer’s access.
 

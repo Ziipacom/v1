@@ -32,14 +32,14 @@ Absent timeline/`none` effects preserve the exact legacy schema-1 render hash;
 new edits use snapshot schema 2. Changing region order/speed/effect invalidates
 old exports and campaign approvals. Older clients preserve omitted edit fields.
 
-**Protocol-2 rollout:** stop every older renderer before updating the API or
-queueing new edits, then run the reviewed matching API/renderer release. Both
-worker heartbeat and wake keys now include `v2`; an old heartbeat cannot enable
-the new API's render button. The new worker rejects unsupported snapshot versions
-before reading media. It still processes valid schema-1 jobs. An old binary can
-still scan the shared SQL queue, so heartbeat versioning does not make mixed
-old/new worker operation safe. Preserve durable jobs and do not clear the queue
-to perform this upgrade. No production worker is activated by this source change.
+**Render queue rollout.** Deploy the API migration `20261210_0025` before starting
+its matching renderer. The migration locks the queue and checks active leases
+before renaming it to `render_jobs_v4`. Existing jobs, receipts and media IDs
+carry over. Older binaries use the retired table name and cannot claim jobs
+after the switch. Redis heartbeat and wake keys include the queue identity.
+If an active lease or lock prevents the switch, allow the operation to finish
+before retrying. Roll forward after the migration commits because previous API
+and worker binaries reference the retired name.
 The free 256-MiB scheduler/push-only profile must never run FFmpeg or these jobs;
 the renderer retains its separate 1-GiB child limit and requires native resource
 acceptance on an eligible host before claiming hosted readiness.

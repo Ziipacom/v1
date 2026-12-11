@@ -1,8 +1,8 @@
 """Dedicated serial v4 worker for ordinary edits and permission-bound Remix.
 
-Ordinary edit snapshots remain protocol three. Remix claims require an isolated
-v4 heartbeat: drain older workers before enabling schema-four jobs. Queue
-metadata is durable; Redis wake hints are not.
+Ordinary edit snapshots remain protocol three. Remix claims require a v4
+heartbeat scoped to the current render queue. Queue metadata is durable and
+Redis wake hints are best-effort.
 """
 import argparse
 import signal

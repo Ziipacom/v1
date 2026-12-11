@@ -50,6 +50,7 @@ MAX_INPUT_BYTES = 100 * 1024 * 1024
 MAX_OUTPUT_BYTES = 25 * 1024 * 1024
 MAX_DURATION = 90
 LEASE_SECONDS = 600
+RENDER_QUEUE_TABLE = 'render_jobs_v4'
 Rendition = Literal['original', 'portrait', 'square', 'landscape']
 RENDITIONS = {'original': None, 'portrait': (720, 1280), 'square': (720, 720), 'landscape': (1280, 720)}
 
@@ -72,14 +73,15 @@ def snapshot_rendition(snapshot):
 
 def coordination_scope():
     database = make_url(settings.database_url)
-    identity = {'database': [database.get_backend_name(), database.host, database.port,
+    identity = {'queue': RENDER_QUEUE_TABLE,
+                'database': [database.get_backend_name(), database.host, database.port,
                              database.database, database.username],
                 'storage': settings.media_storage_backend,
                 'media_limits': [quota_config.owner_max_bytes, quota_config.project_max_bytes],
                 'media': [settings.r2_endpoint_url.rstrip('/'), settings.r2_bucket_name] if settings.media_storage_backend == 'r2'
                          else str(Path(settings.uploads_dir).expanduser().resolve())}
-    # No credentials or personal data appear in Redis key names. A worker on
-    # another DB/bucket must never enable this API's render button.
+    # A renderer using the retired queue, another database, or another
+    # bucket must never enable rendering on this API.
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
 
 
@@ -111,7 +113,7 @@ def notify_worker():
 
 
 class RenderJob(Base):
-    __tablename__ = 'render_jobs'
+    __tablename__ = RENDER_QUEUE_TABLE
     __table_args__ = (UniqueConstraint('owner_id', 'item_id', 'input_fingerprint'),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
