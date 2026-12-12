@@ -1155,7 +1155,7 @@ function ScopedCampaignsScreen({ route, navigation }: Props) {
                     />
                   ) : null}
                   <Consent
-                    label="Suggest a title and description with AI"
+                    label="Share the title, description and transcript with Cloudflare Workers AI for suggestions"
                     value={draft.generateCopy}
                     disabled={!editable}
                     onChange={(value) => change("generateCopy", value)}

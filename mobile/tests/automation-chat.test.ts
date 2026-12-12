@@ -299,3 +299,35 @@ test("cancel during a refresh cannot let its completion clear a newer pending re
   newReply.resolve({});
   assert.equal(await newSent, true);
 });
+
+test("only explicit permission resends the same message once for hosted inference", async () => {
+  for (const decision of ["allow", "cancel", "changed account"]) {
+    const controller = createAutomationChatController();
+    const posted: unknown[] = [];
+    const ui = fixture({
+      requestHostedAI: async () => {
+        if (decision === "changed account") controller.cancel();
+        return decision !== "cancel";
+      },
+      post: async (body) => {
+        posted.push(body);
+        return { hosted_ai_permission_required: !body.allow_hosted_ai };
+      },
+    });
+    const allowed = decision === "allow";
+    assert.equal(await controller.send(ui.options), allowed);
+    const base = { message: "Plan my release", project_id: null };
+    assert.deepEqual(posted, [
+      { ...base, allow_hosted_ai: false },
+      ...(allowed ? [{ ...base, allow_hosted_ai: true }] : []),
+    ]);
+    assert.equal(ui.draft().trim(), allowed ? "" : base.message);
+  }
+});
+
+test("guided responses never request AI permission", async () => {
+  const ui = fixture({
+    requestHostedAI: async () => assert.fail("unexpected consent request"),
+  });
+  assert.equal(await createAutomationChatController().send(ui.options), true);
+});

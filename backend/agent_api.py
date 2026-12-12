@@ -12,7 +12,7 @@ from typing import Literal
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, UniqueConstraint, delete, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -120,7 +120,13 @@ class PolicyInput(Input):
         return value
 
 
+# Store a versioned provider grant in the task's immutable capability list.
+# It isn't an executable tool and never expands effective_tools or user policy.
+HOSTED_AI_GRANT = 'consent.cloudflare.workers-ai.v1'
+
+
 class TaskInput(Input):
+    allow_hosted_ai: StrictBool = False
     request_id: uuid.UUID
     objective: str = Field(min_length=1, max_length=3000, pattern=r'.*\S.*')
     project_id: uuid.UUID | None = None
@@ -175,8 +181,9 @@ def effective_tools(session, owner_id, task=None):
 
 
 def task_json(row):
-    return {key: getattr(row, key) for key in ('id', 'objective', 'project_id', 'render_item_id', 'allowed_tools',
+    return {key: getattr(row, key) for key in ('id', 'objective', 'project_id', 'render_item_id',
             'max_steps', 'step_count', 'model_calls', 'status', 'detail', 'revision')} | {
+            'allowed_tools': [tool for tool in row.allowed_tools if tool != HOSTED_AI_GRANT],
             'created_at': media.iso(row.created_at), 'updated_at': media.iso(row.updated_at),
             'started_at': media.iso(row.started_at), 'deadline': media.iso(row.deadline)}
 
@@ -260,7 +267,10 @@ def create_task(data: TaskInput, user: User = Depends(current_user), session: Se
     inference_ready = bool(assistant.inference_status().get('available')) if config.enabled else False
     if not lock_owner(session, user.id):
         raise HTTPException(401, 'Please sign in.')
-    fingerprint = hashlib.sha256(json.dumps(data.model_dump(mode='json'), sort_keys=True).encode()).hexdigest()
+    payload = data.model_dump(mode='json')
+    if not data.allow_hosted_ai:
+        payload.pop('allow_hosted_ai')  # Keep pre-consent idempotency receipts valid.
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     previous = session.scalar(select(AgentTask).where(AgentTask.owner_id == user.id, AgentTask.request_id == str(data.request_id)))
     if previous:
         if previous.request_hash != fingerprint:
@@ -272,6 +282,10 @@ def create_task(data: TaskInput, user: User = Depends(current_user), session: Se
         raise HTTPException(409, 'Enable autonomy and grant the matching Assistant tools before creating a task.')
     if not worker_ready or not inference_ready:
         raise HTTPException(503, 'The autonomous task worker and model must be ready before starting a new task.')
+    if assistant.config.inference_url:
+        if not data.allow_hosted_ai:
+            raise HTTPException(409, 'Review this task to allow Cloudflare Workers AI processing.')
+        tools = [*tools, HOSTED_AI_GRANT]
     steps = data.max_steps or policy.max_steps
     if steps > policy.max_steps:
         raise HTTPException(422, 'The task exceeds your reviewed step budget.')

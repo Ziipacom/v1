@@ -126,6 +126,7 @@ export type AssistantProposal = {
   revision?: number;
 };
 export type AssistantReply = {
+  hosted_ai_permission_required?: boolean;
   message: AssistantMessage;
   proposal?: AssistantProposal | null;
 };

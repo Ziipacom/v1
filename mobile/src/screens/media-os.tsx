@@ -61,6 +61,7 @@ import {
 import { useDesktopLayout } from "../components/desktop-layout";
 import { ApiError } from "../lib/api";
 import { createAutomationChatController } from "../lib/automation-chat";
+import { requestHostedAI } from "../lib/hosted-ai";
 import { useAutomationDictation } from "../lib/automation-dictation";
 import {
   authorizationHeaders,
@@ -774,6 +775,7 @@ export function MediaOSScreen({
       projectId,
       isCurrent: () =>
         owner.current === token && chatIdentity.current === identity,
+      requestHostedAI,
       post: (body) =>
         api<AssistantReply>("/api/os/assistant/messages", "POST", body),
       open: () => openSection("Assistant"),

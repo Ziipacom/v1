@@ -380,3 +380,22 @@ def test_postgres_claim_race_and_pause_during_inference_release_account_lock(pos
     with factory() as session:
         assert session.get(api.AgentTask, row['id']).status == 'paused'
         assert session.scalar(select(media.OSProject)) is None
+
+def test_cloud_task_needs_separate_permission_even_after_provider_switch(isolated, monkeypatch):
+    factory, _, owner, _, _, client = isolated
+    enable(client)
+    previous = create(client)
+    monkeypatch.setattr(assistant.config, 'inference_url', 'https://gateway.example.invalid')
+    worker.process_task(factory, *claim(factory), planner=lambda *_: pytest.fail('old task must not send'))
+    with factory() as session:
+        assert session.get(api.AgentTask, previous['id']).status == 'blocked'
+    body = {'request_id': str(uuid.uuid4()), 'objective': 'Review project'}
+    assert client.post('/api/os/agent/tasks', json=body).status_code == 409
+    assert client.post('/api/os/agent/tasks', json={**body, 'allow_hosted_ai': 1}).status_code == 422
+    current = create(client, **body, allow_hosted_ai=True)
+    assert current['allowed_tools'] == ['project.create']
+    worker.process_task(factory, *claim(factory), planner=lambda *_: done())
+    with factory() as session:
+        task = session.get(api.AgentTask, current['id'])
+        assert task.status == 'completed'
+        assert api.effective_tools(session, owner.id, task) == ['project.create']

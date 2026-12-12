@@ -364,6 +364,9 @@ def process_task(factory, task_id, token, *, planner=None, approve=None):
                 execute_step(factory, task_id, token, step_id, approve=approve); return
             if task.model_calls >= task.max_steps + 2:
                 finish(session, task_id, token, 'blocked', 'The bounded inference budget is exhausted.'); return
+            if assistant.config.inference_url and api.HOSTED_AI_GRANT not in task.allowed_tools:
+                finish(session, task_id, token, 'blocked', 'Create a new task to review Cloudflare Workers AI access.')
+                return
             tools = api.effective_tools(session, user.id, task)
             context = task_context(session, user, task, tools)
             objective = task.objective

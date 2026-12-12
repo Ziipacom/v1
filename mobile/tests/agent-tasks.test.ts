@@ -34,7 +34,7 @@ function same(a: readonly unknown[], b?: readonly unknown[]) {
     a.every((value, index) => Object.is(value, b[index]))
   );
 }
-function harness(desktop = false) {
+function harness(desktop = false, mode = "local") {
   const slots: any[] = [];
   const memo = new Map<number, { deps: readonly unknown[]; value: unknown }>();
   const effects = new Map<
@@ -77,7 +77,7 @@ function harness(desktop = false) {
     enabled: true,
     worker_ready: true,
     can_run: true,
-    inference: { mode: "local", available: true, model: "synthetic" },
+    inference: { mode, available: true, model: "synthetic" },
     tools: [{ id: "project.create", title: "Create private project" }],
     effective_tools: ["project.create"],
     max_steps: 10,
@@ -363,4 +363,15 @@ test("Back invalidates pending progress refresh and account changes clear the in
     ui.render().some((node) => node.props.testID === "agent-task-detail"),
     false,
   );
+});
+
+test("hosted tasks require review and send only after Allow", async () => {
+  const ui = harness(false, "hosted_ai");
+  await ui.ready();
+  ui.find("What should Ziipa complete?").props.onChangeText("Prepare my launch");
+  ui.find("Review task").props.onPress();
+  assert.equal(ui.requests.some((r) => r.method === "POST"), false);
+  ui.find("Allow AI & start task").props.onPress();
+  await flush();
+  assert.equal(ui.requests.find((r) => r.method === "POST")?.body.allow_hosted_ai, true);
 });

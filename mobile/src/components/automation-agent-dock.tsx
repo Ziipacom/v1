@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { Mic, Sparkles, X } from "lucide-react-native";
 import { createAutomationChatController } from "../lib/automation-chat";
+import { requestHostedAI } from "../lib/hosted-ai";
 import { useAutomationDictation } from "../lib/automation-dictation";
 import type { AssistantReply } from "../lib/media-os-types";
 import { useZiipa } from "../provider";
@@ -75,12 +76,14 @@ export function AutomationAgentDock({
       },
       busy: setSending,
       error: setError,
+      requestHostedAI,
       post: async (body) => {
         const result = await api<AssistantReply>(
           "/api/os/assistant/messages",
           body,
         );
-        if (current.current) setReply(result);
+        if (current.current && !result.hosted_ai_permission_required)
+          setReply(result);
         return result;
       },
       accepted: () => setDraft((value) => (value === submitted ? "" : value)),

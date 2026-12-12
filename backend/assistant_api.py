@@ -1,6 +1,6 @@
 """Ziipa Assistant: private context, bounded planning and explicitly approved tools.
 
-The model is optional and only talks to a loopback Ollama server. It never gets
+The optional model runs locally or through a configured gateway. It never gets
 credentials, files, media URLs or permission to execute arbitrary instructions.
 Deterministic commands remain usable when local inference is unavailable.
 """
@@ -15,7 +15,7 @@ import uuid
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import DateTime, ForeignKey, JSON, String, delete, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -125,6 +125,7 @@ class Input(BaseModel):
 
 
 class MessageInput(Input):
+    allow_hosted_ai: StrictBool = False
     message: str = Field(min_length=1, max_length=3000, pattern=r'.*\S.*')
     project_id: uuid.UUID | None = None
 
@@ -258,8 +259,8 @@ def configuration():
             'local_ai': {'available': available and status['mode'] == 'local_ai', 'model': config.model if available else None},
             'tools': [{'id': tool, 'title': title} for tool, title in TOOLS.items()], 'skills': list(TOOLS),
             'detail': ('Private model inference with reviewed Ziipa tools. Media files are not sent to the model.' if available else
-                       'Guided commands are available. Open-ended AI requires the optional free local model.'),
-            'privacy': ('Messages and limited workspace context go to Ziipa’s hosted AI. No automatic posting or payments.'
+                       'Built-in commands are available.'),
+            'privacy': ('With permission, Cloudflare Workers AI processes your message and selected workspace details.'
                         if config.inference_url and config.local_ai_enabled else
                         'Private context stays in this API and its local model. Memories are explicit and editable. No automatic posting or payments.')}
 
@@ -463,9 +464,15 @@ def chat(data: MessageInput, user: User = Depends(current_user), session: Sessio
     tool, args = guided_plan(data.message, project_id)
     row = None
     reply = ('Ask me to “create a project called Summer launch”, “remember my caption style”, “set a goal: publish three clips”, '
-             '“find concert” or “show insights”. Open-ended creative planning needs the optional local AI model. '
+             '“find concert” or “show insights”. AI suggestions are unavailable right now. '
              'Every change needs an enabled tool and your reviewed approval.')
     if not tool:
+        if config.inference_url and config.local_ai_enabled and not data.allow_hosted_ai:
+            # Negotiate before reading private context, logging the message or
+            # sending anything to a model. Older apps can still use commands.
+            return {'hosted_ai_permission_required': True,
+                    'message': {'role': 'assistant', 'body': 'Use a command or update Ziipa to enable AI suggestions.'},
+                    'proposal': None}
         planning_only = bool(re.search(r"\b(?:do not|don't|don’t)\s+(?:create|change|save|execute|run|post|act|schedule)\b", data.message, re.I))
         plan = local_plan(data.message, private_context(session, user, project_id), [] if planning_only else permissions(session, user.id))
         if plan:

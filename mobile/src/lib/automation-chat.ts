@@ -3,9 +3,11 @@ export type AutomationChatSendOptions = {
   owner?: string;
   projectId: string | null;
   isCurrent: () => boolean;
+  requestHostedAI?: () => Promise<boolean>;
   post: (body: {
     message: string;
     project_id: string | null;
+    allow_hosted_ai?: boolean;
   }) => Promise<unknown>;
   open: () => void;
   busy: (sending: boolean) => void;
@@ -53,7 +55,21 @@ export function createAutomationChatController(): AutomationChatController {
         options.error("");
         options.open();
         if (!current()) return false;
-        await options.post({ message, project_id: options.projectId });
+        const body = { message, project_id: options.projectId };
+        const result = await options.post(
+          options.requestHostedAI ? { ...body, allow_hosted_ai: false } : body,
+        );
+        const needsConsent = (value: unknown) =>
+          typeof value === "object" && value !== null &&
+          "hosted_ai_permission_required" in value &&
+          value.hosted_ai_permission_required === true;
+        if (needsConsent(result)) {
+          if (!current() || !options.requestHostedAI) return false;
+          const approved = await options.requestHostedAI();
+          if (!approved || !current()) return false;
+          const answer = await options.post({ ...body, allow_hosted_ai: true });
+          if (needsConsent(answer)) return false;
+        }
         if (!current()) return false;
         acknowledged = true;
         options.accepted();

@@ -277,3 +277,24 @@ def test_model_connection_is_fixed_local_only(url):
 
 def test_no_cloud_model():
     with pytest.raises(ValueError): api.AssistantSettings(model='qwen3-cloud')
+
+def test_hosted_chat_requires_explicit_permission_before_private_context(workspace, monkeypatch):
+    client, *_ = workspace
+    monkeypatch.setattr(api.config, 'inference_url', 'https://gateway.example.invalid')
+    monkeypatch.setattr(api.config, 'local_ai_enabled', True)
+    calls = []
+    monkeypatch.setattr(api, 'private_context', lambda *_: calls.append('context') or '{}')
+    monkeypatch.setattr(api, 'local_plan', lambda *_: calls.append('inference') or api.Plan(reply='Idea', tool=None, arguments={}))
+    url = '/api/os/assistant/messages'
+    prompt = {'message': 'Help me brainstorm a soundtrack'}
+    for fields in ({}, {'allow_hosted_ai': False}):
+        assert client.post(url, json=prompt | fields).json()['hosted_ai_permission_required'] is True
+    assert client.post(url, json=prompt | {'allow_hosted_ai': 'true'}).status_code == 422
+    assert client.get(url).json() == [] and not calls
+    assert 'hosted_ai_permission_required' not in ask(client, 'find concert')
+    assert not calls
+    result = client.post(url, json=prompt | {'allow_hosted_ai': True}).json()
+    assert 'Idea' in result['message']['body']
+    assert ask(client, prompt['message'])['hosted_ai_permission_required'] is True
+    assert calls == ['context', 'inference']
+    assert len(client.get(url).json()) == 4

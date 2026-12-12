@@ -34,6 +34,11 @@ export default function PrivacyPage() {
           purchases, and wallet features are restricted to adult accounts.
         </p>
         <p>
+          Media OS saves income and expense entries you add to your ledger.
+          Ask Ziipa keeps the latest 200 messages, including library searches
+          you send in chat. You can clear this history in Media OS.
+        </p>
+        <p>
           Ziipa stores your Inbox messages for you and the other participant.
           Participants can see quoted replies and when messages are marked read.
           The Ziipa team can review feedback and messages reported by a
@@ -74,6 +79,15 @@ export default function PrivacyPage() {
           photo or video preview is sent to the selected inference service.
           Public posts you send to other networks are also subject to those
           networks’ policies.
+        </p>
+        <p>
+          With your permission, Cloudflare Workers AI processes your request
+          and relevant details from the tools you enable. Ask Ziipa can send
+          preferences, projects, goals, media titles, tags, identifiers and reward
+          points. Automated tasks can also include results from previous steps.
+          Campaign suggestions use the title, description and transcript you
+          choose to share. You can use built-in commands without sharing a
+          message with Cloudflare Workers AI.
         </p>
         <p>
           When you connect a wallet, Ziipa uses its public address and supported

@@ -285,6 +285,7 @@ export function AgentTasks({
     const current = generation.current;
     const task = await api<AgentTask>("/api/os/agent/tasks", "POST", {
       request_id: requestId.current,
+      ...(config?.inference.mode === "hosted_ai" ? { allow_hosted_ai: true } : {}),
       objective: objective.trim(),
       project_id: projectId,
       max_steps: policy.max_steps,
@@ -679,8 +680,14 @@ export function AgentTasks({
                   ", ",
                 )} without separate approval, for up to ${policy.max_steps} steps. No public publishing or wallet actions are included.`}
             />
+            {config.inference.mode === "hosted_ai" && (
+              <Text style={styles.small}>
+                Cloudflare Workers AI will process this task’s instructions, selected project
+                and media details, and results from permitted steps.
+              </Text>
+            )}
             <Action
-              title="Confirm task"
+              title={config.inference.mode === "hosted_ai" ? "Allow AI & start task" : "Confirm task"}
               icon={Play}
               busy={busy}
               onPress={() => void run(queueTask)}
