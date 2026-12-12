@@ -1,3 +1,4 @@
+import { walletTransactionsEnabled } from "../lib/wallet-connector";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
@@ -2380,7 +2381,7 @@ export function ComposerScreen({
         <>
           {!guest && publishRestriction === "category" && (
             <>
-              <Notice text="This category is for broadcast or mint drafts. To publish the media as a Ziipa post, choose a different category in Save." />
+              <Notice text="Choose a different category in Save to publish a post." />
               <Action
                 title="Change category"
                 icon={Pencil}
@@ -2419,7 +2420,7 @@ export function ComposerScreen({
           ) : (
             <Notice text="Sign in to publish your creation. Your session draft is available in Save." />
           )}
-          {!guest && (file || mediaId) && (
+          {walletTransactionsEnabled && !guest && (file || mediaId) && (
             <>
               <Action
                 title={mintSource ? "Review mint in Wallet" : "Save a draft before minting"}

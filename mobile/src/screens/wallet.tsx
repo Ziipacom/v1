@@ -40,6 +40,7 @@ import QRCode from "react-native-qrcode-svg";
 import { Action, Notice } from "../components/ui";
 import { Sheet } from "../components/floating";
 import { HelpLabel } from "../components/help-label";
+import { walletTransactionsEnabled } from "../lib/wallet-connector";
 import { InfoTip } from "../components/info-tip";
 import { Disclosure } from "../components/disclosure";
 import { WorkflowProgress } from "../components/workflow-progress";
@@ -169,12 +170,12 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   const { desktop } = useDesktopLayout();
   const { session, api, data } = useZiipa();
   initialItem =
-    sourceMintItem(initialItem, session?.user.id, false) || undefined;
+    (walletTransactionsEnabled && sourceMintItem(initialItem, session?.user.id, false)) || undefined;
   const [step, setStep] = useState(0);
   const [view, setView] = useState<"creation" | "wizard" | "vault">(
     initialItem ? "creation" : "vault",
   );
-  const wizardOpen = view !== "vault";
+  const wizardOpen = view !== "vault" && (walletTransactionsEnabled || step === 2);
   const [connectorChoice, setConnectorChoice] = useState<
     "walletconnect" | "injected"
   >("walletconnect");
@@ -466,6 +467,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     );
     setLinks((prev) => [verified, ...prev.filter((l) => l.id !== verified.id)]);
     setSheet(null);
+    if (!walletTransactionsEnabled) setView("vault");
     setNotice("Wallet linked.");
   }
   async function sync(wallet = activeLink) {
@@ -511,6 +513,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     );
   }
   async function prepareMint() {
+    if (!walletTransactionsEnabled) return;
     if (kind === "create_token" && rewardDraft.enabled)
       rewardRules({
         ...rewardDraft,
@@ -610,6 +613,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
       );
   }
   async function approve() {
+    if (!walletTransactionsEnabled) return;
     if (!intent || !session) return;
     const token = session.access_token;
     if (pending)
@@ -690,6 +694,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     );
   }
   async function prepareTransfer() {
+    if (!walletTransactionsEnabled) return;
     if (!activeLink || !linkedConnection)
       throw new Error("Reconnect this wallet before sending.");
     const bps = Math.round(Number(split) * 100);
@@ -709,6 +714,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     setSheet("review");
   }
   function openTransfer(value: Transfer) {
+    if (!walletTransactionsEnabled) return;
     setTransfer(value);
     setRecipient("");
     setAmount("");
@@ -724,6 +730,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     });
   }
   function next() {
+    if (!walletTransactionsEnabled) return;
     setError("");
     if (step === 0 && !name.trim()) {
       setError("Name your token to continue.");
@@ -828,15 +835,15 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
           </Pressable>
           <View style={s.heading}>
             <Text accessibilityRole="header" style={s.title}>
-              {wizardOpen ? "Token Wallet" : "Your Wallet"}
+              {wizardOpen ? (walletTransactionsEnabled ? "Token Wallet" : "Connect Wallet") : "Your Wallet"}
             </Text>
             {view === "vault" && (
               <Text style={[s.hint, s.description]}>
-                Connect your wallet to mint your media assets on a blockchain
+                {walletTransactionsEnabled ? "Connect your wallet to mint your media assets on a blockchain" : "Connect your wallet to view your assets."}
               </Text>
             )}
           </View>
-          <Pressable
+          {walletTransactionsEnabled && (<Pressable
             accessibilityRole="button"
             accessibilityLabel={
               wizardOpen ? "Open wallet assets" : "Create a token"
@@ -853,9 +860,9 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
             ) : (
               <Plus size={23} color={color.text} />
             )}
-          </Pressable>
+          </Pressable>)}
         </View>
-        {wizardOpen && (
+        {wizardOpen && walletTransactionsEnabled && (
           <View
             accessibilityLabel={`Step ${step + 1} of 4`}
             style={[
@@ -1413,7 +1420,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       Icon: RefreshCw,
                       action: () => void run(() => sync()),
                     },
-                  ].map(({ label, Icon, action }) => (
+                  ].filter(({ label }) => walletTransactionsEnabled || label === "Sync").map(({ label, Icon, action }) => (
                     <Pressable
                       key={label}
                       accessibilityRole="button"
@@ -1517,7 +1524,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                   borderBottomColor: "#30263B",
                 }}
               >
-                {(["Assets", "Rewards", "Metadata", "Activity"] as const).map(
+                {(["Assets", "Rewards", "Metadata", "Activity"] as const).filter(t => walletTransactionsEnabled || t !== "Rewards").map(
                   (t) => (
                     <Pressable
                       key={t}
@@ -1543,7 +1550,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                   ),
                 )}
               </ScrollView>
-              {tab === "Rewards" && (
+              {walletTransactionsEnabled && tab === "Rewards" && (
                 <MediaRewards
                   tokenHistory={history}
                   initialDraft={{
@@ -1579,7 +1586,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                 <>
                   <View style={styles.between}>
                     <Text style={s.label}>Collectibles & tokens</Text>
-                    <Pressable
+                    {walletTransactionsEnabled && (<Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Mint a new asset"
                       onPress={() => {
@@ -1588,7 +1595,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       }}
                     >
                       <Plus size={22} color="#C3A1F4" />
-                    </Pressable>
+                    </Pressable>)}
                   </View>
                   {balance?.collectibles.map((n) => (
                     <View style={s.asset} key={n.token_id}>
@@ -1603,7 +1610,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                           {n.uri}
                         </Text>
                       </View>
-                      <Pressable
+                      {walletTransactionsEnabled && (<Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`Transfer collectible ${n.token_id}`}
                         onPress={() =>
@@ -1615,7 +1622,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                         style={s.icon}
                       >
                         <ArrowUpRight color="white" size={22} />
-                      </Pressable>
+                      </Pressable>)}
                     </View>
                   ))}
                   {balance?.tokens.map((t) => (
@@ -1625,7 +1632,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                         <Text style={s.label}>{t.symbol}</Text>
                         <Text style={s.hint}>{units(t.balance)} tokens</Text>
                       </View>
-                      <Pressable
+                      {walletTransactionsEnabled && (<Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`Send ${t.symbol}`}
                         onPress={() =>
@@ -1638,7 +1645,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                         style={s.icon}
                       >
                         <ArrowUpRight color="white" size={22} />
-                      </Pressable>
+                      </Pressable>)}
                     </View>
                   ))}
                   {(!balance ||
@@ -1646,7 +1653,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       !balance.tokens.length)) && (
                     <Text style={[s.hint, { paddingVertical: 18 }]}>
                       {balance
-                        ? "No Ziipa assets found in this wallet. Mint your first collectible or creator token."
+                        ? "No Ziipa assets found in this wallet."
                         : "Your assets appear here after you connect and sync a wallet."}
                     </Text>
                   )}
@@ -1707,7 +1714,8 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                   {history.map((t) => (
                     <Pressable
                       key={t.id}
-                      accessibilityRole="button"
+                      disabled={!walletTransactionsEnabled && !t.tx_hash}
+                      accessibilityRole={walletTransactionsEnabled || t.tx_hash ? "button" : "text"}
                       accessibilityLabel={`View ${t.kind} ${t.status}`}
                       style={s.asset}
                       onPress={() => {
@@ -1793,7 +1801,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
             </ScrollView>
           </View>
         )}
-        {wizardOpen && (
+        {wizardOpen && (walletTransactionsEnabled || connectionNeeded) && (
           <View
             style={[
               s.buttons,
@@ -1807,7 +1815,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
               },
             ]}
           >
-            {step > 0 && (
+            {walletTransactionsEnabled && step > 0 && (
               <Pressable
                 disabled={busy}
                 accessibilityRole="button"
@@ -1899,7 +1907,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       <Text style={s.label}>{c.name}</Text>
                       <Text style={s.hint}>
                         {c.currency} ·{" "}
-                        {walletMintAvailability(config, c.id, kind).label}
+                        {walletTransactionsEnabled ? walletMintAvailability(config, c.id, kind).label : "View assets"}
                       </Text>
                     </View>
                     {c.id === chainId && <Check size={20} color="#A6E21B" />}
@@ -2129,7 +2137,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                   }
                 />
               )}
-              {intent.status === "prepared" ? (
+              {intent.status === "prepared" && walletTransactionsEnabled ? (
                 <Action
                   title="Approve in wallet"
                   busy={busy}

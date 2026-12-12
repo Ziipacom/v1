@@ -1,3 +1,4 @@
+import { walletTransactionsEnabled } from "../lib/wallet-connector";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -473,7 +474,7 @@ export function CreatorStudioScreen({ route, navigation }: Props) {
                   <Text style={[s.inlineText, { color: color.danger }]}>Delete</Text>
                 </Pressable>
               )}
-              {!guest && sourceMintItem(item, session?.user.id, false) && (
+              {walletTransactionsEnabled && !guest && sourceMintItem(item, session?.user.id, false) && (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Mint ${item.title} in Token Wallet`}

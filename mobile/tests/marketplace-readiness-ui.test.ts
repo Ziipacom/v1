@@ -463,6 +463,7 @@ test("ordinary Wallet opens assets while an explicitly selected source opens cre
       };
     if (name === "../lib/wallet-connector")
       return {
+        walletTransactionsEnabled: true,
         currentWallet: () => null,
         connectWallet: () => {
           providerActions++;

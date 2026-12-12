@@ -9,7 +9,7 @@ type Node = { type: any; props: Record<string, any> };
 const address = "0x" + "1".repeat(40);
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function harness(mintReady = true, { fromWallet = false, canGoBack = false } = {}) {
+function harness(mintReady = true, { fromWallet = false, canGoBack = false, native = false } = {}) {
   const hooks: any[] = [],
     effects: (() => void)[] = [],
     calls: { path: string; body?: any }[] = [];
@@ -134,6 +134,7 @@ function harness(mintReady = true, { fromWallet = false, canGoBack = false } = {
       if (name === "../lib/api") return { request: async () => config };
       if (name === "../lib/wallet-connector")
         return {
+          walletTransactionsEnabled: !native,
           currentWallet: () => connected,
           walletConnectConfigured: true,
           browserWalletAvailable: () => true,
@@ -242,6 +243,25 @@ async function connect(h: ReturnType<typeof harness>) {
   });
   h.button("Continue").props.onPress();
 }
+
+test("Native Wallet opens assets even on a mint link and returns to assets after reconnect", () => {
+  const h = harness(true, { native: true });
+  const title = (text: string) =>
+    h.render().some((node) => node.type === "Text" && node.props.children === text);
+  assert.ok(title("Your Wallet"));
+  assert.equal(h.button("Create a token"), undefined);
+  assert.equal(title("Rewards"), false);
+  const connect = h.render().find(
+    (node) => node.type === "Action" && node.props.title === "Connect / reconnect wallet",
+  );
+  assert.ok(connect);
+  connect.props.onPress();
+  assert.ok(title("Connect Wallet"));
+  h.button("Back").props.onPress();
+  assert.ok(title("Your Wallet"));
+  assert.deepEqual(h.navigationCalls, []);
+  assert.equal(h.counts().transactions, 0);
+});
 
 test("Reconnect back returns to the wallet without leaving its route", () => {
   for (const canGoBack of [false, true]) {

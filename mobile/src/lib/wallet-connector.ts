@@ -9,6 +9,10 @@ import {
   publicWalletConnectProjectId,
 } from "./wallet-readiness";
 
+// The native apps verify ownership and display assets. Only the web client
+// negotiates transaction capabilities with a wallet.
+export const walletTransactionsEnabled = Platform.OS === "web";
+
 const walletProjectId =
   process.env.EXPO_PUBLIC_WALLETCONNECT_PROJECT_ID ||
   publicWalletConnectProjectId;
@@ -176,7 +180,7 @@ export async function connectWallet(
         namespaces: {
           eip155: {
             chains: [`eip155:${chainId}`],
-            methods: ["personal_sign", "eth_sendTransaction"],
+            methods: walletTransactionsEnabled ? ["personal_sign", "eth_sendTransaction"] : ["personal_sign"],
             events: ["accountsChanged", "chainChanged"],
             rpcMap: { [chainId]: networks[chainId].rpc },
           },
@@ -243,6 +247,7 @@ export async function signWalletProof(
   })) as string;
 }
 export async function sendWalletTransaction(intent: Intent) {
+  if (!walletTransactionsEnabled) throw new Error("This wallet connection is for viewing assets.");
   assertWalletIntent(intent, __DEV__, Platform.OS);
   if (intent.status !== "prepared" || intent.tx_hash)
     throw new Error(

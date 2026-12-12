@@ -1,3 +1,4 @@
+import { walletTransactionsEnabled } from "../lib/wallet-connector";
 import { HelpLabel } from "../components/help-label";
 import { sectionHelp } from "../lib/field-help";
 import { agentOSSections } from "../lib/agent-os-navigation";
@@ -1864,7 +1865,7 @@ function LibraryPanel({
               publish(selected.id);
             }}
           />
-          {selectedMintItem ? (
+          {walletTransactionsEnabled && selectedMintItem ? (
             <Pill
               title="Mint"
               onPress={() => {

@@ -430,8 +430,8 @@ test("real native request and direct creator transport reject writes before any 
   }
 });
 
-test("beta and web connector permit explicit testnet wallet actions and reject mainnet before provider calls", async () => {
-  for (const locked of [true, false]) {
+test("native wallet allows proofs only and web permits explicit testnet transactions only", async () => {
+  for (const platform of ["ios", "android", "web"]) {
     const calls: string[] = [];
     const provider = {
       request: async ({ method }: { method: string }) => {
@@ -449,8 +449,8 @@ test("beta and web connector permit explicit testnet wallet actions and reject m
       "src/lib/wallet-connector.ts",
       (name) => {
         if (name === "buffer") return require("node:buffer");
-        if (name === "react-native") return { Platform: { OS: "ios" } };
-        if (name === "./config") return { limitedStoreBeta: locked };
+        if (name === "react-native") return { Platform: { OS: platform } };
+        if (name === "./config") return { limitedStoreBeta: platform !== "web" };
         if (name === "./wallet-readiness") return readiness;
         if (name === "./wallet-injected")
           return { injectedWallet: () => provider };
@@ -472,10 +472,16 @@ test("beta and web connector permit explicit testnet wallet actions and reject m
     assert.equal(calls.length, 0);
     await wallet.connectWallet(84532, "injected", () => {});
     assert.equal(await wallet.signWalletProof("fixture", intent.transaction.from, 84532), "synthetic-signature");
-    await assert.rejects(wallet.sendWalletTransaction({...intent, transaction: {...intent.transaction, chainId: "0x1"}}), /does not match/);
-    assert.equal(calls.includes("eth_sendTransaction"), false);
-    assert.equal(await wallet.sendWalletTransaction(intent), "0x" + "2".repeat(64));
-    assert.ok(calls.includes("eth_sendTransaction"));
+    assert.equal(wallet.walletTransactionsEnabled, platform === "web");
+    if (platform === "web") {
+      await assert.rejects(wallet.sendWalletTransaction({...intent, transaction: {...intent.transaction, chainId: "0x1"}}), /does not match/);
+      assert.equal(calls.includes("eth_sendTransaction"), false);
+      assert.equal(await wallet.sendWalletTransaction(intent), "0x" + "2".repeat(64));
+      assert.ok(calls.includes("eth_sendTransaction"));
+    } else {
+      await assert.rejects(wallet.sendWalletTransaction(intent), /for viewing assets/);
+      assert.equal(calls.includes("eth_sendTransaction"), false);
+    }
     await wallet.disconnectWallet();
     await wallet.cancelPairing();
   }
