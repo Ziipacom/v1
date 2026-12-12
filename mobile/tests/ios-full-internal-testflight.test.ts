@@ -53,7 +53,7 @@ test("full internal TestFlight uses remote signing, independent numbers and no s
   ]) assert.equal(gate(overrides).status, 1, JSON.stringify(overrides));
 });
 
-test("internal build 26 preserves the full iOS feature set and push with ads off", () => {
+test("internal TestFlight preserves the full iOS feature set and push with ads off", () => {
   const file = new URL("../app.config.ts", import.meta.url);
   const source = ts.transpileModule(fs.readFileSync(file, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS },
@@ -67,7 +67,8 @@ test("internal build 26 preserves the full iOS feature set and push with ads off
   assert.deepEqual(config.platforms, ["ios"]);
   assert.equal(config.ios.bundleIdentifier, "com.ziipa.app");
   assert.equal(config.ios.appleTeamId, "L6WH6BD2N5");
-  assert.equal(config.ios.infoPlist.ITSAppUsesNonExemptEncryption, true);
+  assert.equal("ITSAppUsesNonExemptEncryption" in config.ios.infoPlist, false);
+  assert.equal("ITSEncryptionExportComplianceCode" in config.ios.infoPlist, false);
   assert.equal(config.extra.buildScope, scope);
   assert.equal(config.extra.externalDistributionAllowed, false);
   assert.equal(config.extra.variant, "production");

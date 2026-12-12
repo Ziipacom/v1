@@ -210,11 +210,17 @@ test("iOS configuration omits unreviewed export declarations and preserves expli
       evaluate({ ZIIPA_USES_NON_EXEMPT_ENCRYPTION: "false" }),
     false,
   );
-  for (const value of ["false", "true"]) {
-    const plist = evaluate({
-      ZIIPA_ENCRYPTION_REVIEWED: "true",
-      ZIIPA_USES_NON_EXEMPT_ENCRYPTION: value,
-    });
-    assert.equal(plist.ITSAppUsesNonExemptEncryption, value === "true");
+  const reviewed = { ZIIPA_ENCRYPTION_REVIEWED: "true", ZIIPA_USES_NON_EXEMPT_ENCRYPTION: "true" };
+  for (const config of [reviewed, { ...reviewed, ZIIPA_APPLE_ENCRYPTION_COMPLIANCE_CODE: "   " }]) {
+    const manual = evaluate(config);
+    assert.equal("ITSAppUsesNonExemptEncryption" in manual, false);
+    assert.equal("ITSEncryptionExportComplianceCode" in manual, false);
   }
+  const approved = evaluate({ ...reviewed, ZIIPA_APPLE_ENCRYPTION_COMPLIANCE_CODE: " example " });
+  assert.equal(approved.ITSAppUsesNonExemptEncryption, true);
+  assert.equal(approved.ITSEncryptionExportComplianceCode, "example");
+  const exempt = evaluate({ ...reviewed, ZIIPA_USES_NON_EXEMPT_ENCRYPTION: "false",
+    ZIIPA_APPLE_ENCRYPTION_COMPLIANCE_CODE: "irrelevant" });
+  assert.equal(exempt.ITSAppUsesNonExemptEncryption, false);
+  assert.equal("ITSEncryptionExportComplianceCode" in exempt, false);
 });

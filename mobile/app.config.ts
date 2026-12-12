@@ -82,7 +82,9 @@ if (
 const googleServicesFile = portal || playInternal
   ? undefined
   : process.env.GOOGLE_SERVICES_JSON?.trim();
-// Omit unreviewed export declarations instead of assuming an exemption.
+// Apple rejects a non-exempt flag without its matching approval code (90592).
+// Leave both keys out in that case and answer the questionnaire in App Store Connect.
+const exportCode = process.env.ZIIPA_APPLE_ENCRYPTION_COMPLIANCE_CODE?.trim();
 const encryptionDeclaration = process.env.ZIIPA_USES_NON_EXEMPT_ENCRYPTION;
 const encryptionReviewed = process.env.ZIIPA_ENCRYPTION_REVIEWED === "true";
 const cameraPermission =
@@ -128,19 +130,12 @@ const config: ExpoConfig = {
         "UIInterfaceOrientationLandscapeLeft",
         "UIInterfaceOrientationLandscapeRight",
       ],
-      ...(!limitedTestflight &&
-      encryptionReviewed &&
-      (encryptionDeclaration === "true" || encryptionDeclaration === "false")
-        ? {
-            ITSAppUsesNonExemptEncryption: encryptionDeclaration === "true",
-            ...(encryptionDeclaration === "true" &&
-            process.env.ZIIPA_APPLE_ENCRYPTION_COMPLIANCE_CODE
-              ? {
-                  ITSEncryptionExportComplianceCode:
-                    process.env.ZIIPA_APPLE_ENCRYPTION_COMPLIANCE_CODE,
-                }
-              : {}),
-          }
+      ...(!limitedTestflight && encryptionReviewed
+        ? encryptionDeclaration === "true" && exportCode
+          ? { ITSAppUsesNonExemptEncryption: true, ITSEncryptionExportComplianceCode: exportCode }
+          : encryptionDeclaration === "false"
+            ? { ITSAppUsesNonExemptEncryption: false }
+            : {}
         : {}),
       NSCameraUsageDescription: cameraPermission,
       NSMicrophoneUsageDescription: microphonePermission,
