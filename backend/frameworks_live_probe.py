@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import httpx
 
-from frameworks_live import FrameWorks, FrameWorksConfig, ProbeError, Stream, media_url, transport
+from frameworks_live import FrameWorks, FrameWorksConfig, ProbeError, Stream, media_url, playback_host, transport
 
 
 MAX_MANIFEST = 96 * 1024
@@ -149,8 +149,14 @@ class _WhipHandler(BaseHTTPRequestHandler):
 
 
 def _media_get(client, url, host, max_bytes):
-    with client.stream('GET', media_url(url, host), headers={'Cache-Control': 'no-cache'}) as response:
+    # Do not let an earlier signed playback session authenticate a denial check.
+    # A raw Request leaves out the client's cookie jar, headers and default query.
+    request = httpx.Request('GET', media_url(url, host), headers={'Cache-Control': 'no-store'})
+    response = client.send(request, stream=True, auth=None, follow_redirects=False)
+    try:
         return response.status_code, _bounded(response, max_bytes) if response.status_code == 200 else b''
+    finally:
+        response.close()
 
 
 def _with_auth(url, viewer):
@@ -244,7 +250,7 @@ def _publisher(ffmpeg, remote, host):
                    '-re', '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000',
                    '-t', str(PROBE_SECONDS), '-c:v', 'libx264', '-preset', 'ultrafast',
                    '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-bf', '0', '-g', '24',
-                   '-c:a', 'libopus', '-ar', '48000', '-ac', '1', '-f', 'whip',
+                   '-c:a', 'libopus', '-ar', '48000', '-ac', '2', '-f', 'whip',
                    '-handshake_timeout', '6500', proxy.local_url]
             # The loopback URL has no FrameWorks credential in it.
             with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -300,7 +306,7 @@ def _cleanup(provider, lease, state):
     if 'playback' in state:
         viewer = provider.viewer_token(stream.playback_id)
         status, _ = _media_get(provider.client, _with_auth(state['playback'], viewer),
-                               provider.config.playback_host, MAX_MANIFEST)
+                               playback_host(provider.config, state['playback']), MAX_MANIFEST)
         if status not in DENIED:
             raise ProbeError('Deletion was accepted but the previous viewer route was not verified closed.')
     lease.unlink()
@@ -324,7 +330,7 @@ def run_probe(provider, lease, ffmpeg):
         if provider.verify_stream(stream):
             raise ProbeError('The synthetic stream already had an active publisher.')
         remote = provider.resolve_ingest(stream, raw)
-        with _publisher(ffmpeg, remote, provider.config.ingest_host) as (proxy, process):
+        with _publisher(ffmpeg, remote, urlsplit(remote).hostname) as (proxy, process):
             deadline = time.monotonic() + PROBE_SECONDS
             while time.monotonic() < deadline and process.poll() is None and not proxy.failed:
                 if provider.verify_stream(stream):
@@ -335,7 +341,7 @@ def run_probe(provider, lease, ffmpeg):
                         url = urlunsplit(urlsplit(url)._replace(query=''))
                         state['playback'] = url
                         _save(lease, state)
-                        body = _segment(provider.client, url, provider.config.playback_host, viewer, wrong)
+                        body = _segment(provider.client, url, playback_host(provider.config, url), viewer, wrong)
                         if body and _decode(ffmpeg, body) and provider.verify_stream(stream):
                             return
                 time.sleep(1)

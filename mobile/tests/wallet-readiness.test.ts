@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   assertWalletNetwork,
+  initialMintNetwork,
   mintSetupIssue,
 } from "../src/lib/wallet-readiness.ts";
 import type { WalletConfig } from "../src/lib/wallet-types.ts";
@@ -35,6 +36,26 @@ test("mint readiness reflects actual per-kind contracts and all supported public
     ],
   } as WalletConfig;
   assert.equal(mintSetupIssue(config, 84532, "mint_nft"), "");
+  const sepolia = { ...config.chains[0], id: 11155111 };
+  const available = {
+    ...config,
+    chains: [{ ...config.chains[0], contracts: {} }, sepolia],
+  };
+  assert.equal(initialMintNetwork(available, "mint_nft"), 11155111);
+  assert.equal(initialMintNetwork(available, "create_token"), 84532);
+  assert.equal(
+    initialMintNetwork({ ...available, testnet_only: false }, "mint_nft"),
+    84532,
+  );
+  for (const id of [1, 8453, 31337]) {
+    assert.equal(
+      initialMintNetwork(
+        { ...config, chains: [{ ...sepolia, id }] },
+        "mint_nft",
+      ),
+      84532,
+    );
+  }
   assert.match(
     mintSetupIssue(config, 84532, "create_token"),
     /Minting is unavailable on this network/,

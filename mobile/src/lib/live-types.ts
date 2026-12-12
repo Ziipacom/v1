@@ -143,7 +143,11 @@ export function checkedWhipUrl(
       const url = new URL(value);
       if (
         isFrameWorksHost(url.hostname) &&
-        /^\/webrtc\/[A-Za-z0-9_-]{16,128}$/.test(url.pathname) &&
+        (/^\/webrtc\/[A-Za-z0-9_-]{16,128}$/.test(url.pathname) ||
+          (url.hostname === "edge-us-1.media-us-1.frameworks.network" &&
+            /^\/[A-Za-z0-9_-]{1,64}\/webrtc\/[A-Za-z0-9_-]{16,128}$/.test(
+              url.pathname,
+            ))) &&
         value === `https://${url.hostname}${url.pathname}`
       ) {
         return value;

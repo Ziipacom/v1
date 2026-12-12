@@ -71,7 +71,11 @@ import {
 } from "../lib/wallet-connector";
 import { readPending, savePending, type Pending } from "../lib/wallet-pending";
 import { sourceMintItem } from "../lib/editor-source";
-import { assertWalletNetwork, mintSetupIssue } from "../lib/wallet-readiness";
+import {
+  assertWalletNetwork,
+  initialMintNetwork,
+  mintSetupIssue,
+} from "../lib/wallet-readiness";
 import { metaMaskPairingLink } from "../lib/wallet-links";
 import { MediaRewards, RewardRuleFields } from "../components/media-rewards";
 import {
@@ -172,6 +176,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   const [useIpfs, setUseIpfs] = useState(false);
   const [config, setConfig] = useState<WalletConfig | null>(null);
   const [chainId, setChainId] = useState(84532);
+  const selectedNetwork = useRef<number | null>(null);
   const [name, setName] = useState(initialItem?.title || "");
   const [kind, setKind] = useState<"mint_nft" | "create_token">("mint_nft");
   const [description, setDescription] = useState(
@@ -298,9 +303,13 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
       ),
     );
     setPending(p);
-    if ((!link || !w.some((wallet) => wallet.id === link.id)) && w[0]) {
-      setLink(w[0]);
-      setChainId(w[0].chain_id);
+    if (!link || !w.some((wallet) => wallet.id === link.id)) {
+      const saved =
+        selectedNetwork.current === null
+          ? w[0]
+          : w.find((wallet) => wallet.chain_id === selectedNetwork.current);
+      setLink(saved ?? null);
+      if (saved) setChainId(saved.chain_id);
     }
   }
   useEffect(() => {
@@ -310,6 +319,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   }, []);
   useEffect(() => {
     if (walletOwner.current !== (session?.user.id || null)) {
+      selectedNetwork.current = null;
       setName("");
       setDescription("");
       setMediaId("");
@@ -346,7 +356,21 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     });
   }, [session?.access_token]);
   useEffect(() => observeWallet(() => setConnected(false)), []);
+  useEffect(() => {
+    if (
+      config &&
+      selectedNetwork.current === null &&
+      !link &&
+      !pending &&
+      !intent &&
+      !connected &&
+      !busy &&
+      !sheet
+    )
+      setChainId(initialMintNetwork(config, kind));
+  }, [config, kind, link, pending, intent, connected, busy, sheet]);
   function chooseChain(c: Chain) {
+    selectedNetwork.current = c.id;
     setChainId(c.id);
     setLink(links.find((w) => w.chain_id === c.id) || null);
     setBalance(null);
@@ -362,6 +386,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     assertWalletNetwork(chainId, __DEV__, Platform.OS);
     if (!config || config.testnet_only !== true)
       throw new Error("Refresh the network before connecting your wallet.");
+    selectedNetwork.current = chainId;
     const wallet = await connectWallet(chainId, method, (uri) => {
       if (owner.current !== token) return;
       setPairUri(uri);
@@ -1297,6 +1322,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       accessibilityRole="button"
                       key={w.id}
                       onPress={() => {
+                        selectedNetwork.current = w.chain_id;
                         setLink(w);
                         setChainId(w.chain_id);
                         setBalance(null);

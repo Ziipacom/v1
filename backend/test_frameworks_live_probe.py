@@ -440,3 +440,104 @@ def test_probe_preserves_initial_failure_when_cleanup_is_pending(tmp_path):
         with pytest.raises(ProbeError, match='requested operation.*Retry cleanup'):
             probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
     assert lease.exists() and 'TOKEN' not in lease.read_text()
+
+
+@pytest.mark.parametrize('fault', [
+    'none', 'tenant', 'tenant-missing', 'no-access', 'different-key', 'another-stream',
+    'recording', 'wrong-cluster', 'wrong-edge', 'query', 'path', 'paid',
+])
+def test_regional_whip_requires_access_and_exact_binding(fault, monkeypatch):
+    from frameworks_broadcasts import FrameWorksBroadcasts, BroadcastStream
+    cfg = replace(_config(), cluster_id='media-eu-1',
+                  ingest_host='edge-ingest.media-eu-1.frameworks.network',
+                  playback_host='edge-egress.media-eu-1.frameworks.network')
+    provider = FrameWorksBroadcasts(cfg, None)
+    status = _preferred_status()
+    status['streamingConfig'].update(ingestDomain=cfg.ingest_host, officialIngestDomain=cfg.ingest_host,
+                                     edgeDomain=cfg.playback_host, officialEdgeDomain=cfg.playback_host)
+    eu, us = status['capabilities']['clusters']
+    eu['clusterId'] = cfg.cluster_id
+    us['clusterId'] = 'media-us-1'
+    sid = '51dd7343-a238-43bc-8b23-6735cf494fcc'
+    stream = BroadcastStream('ziipa-live-' + 'a'*32, 'relay:' + sid, sid, 'sample-video')
+    key = 'owner-visible-stream-key'
+    owned = dict(id=stream.relay_id, name=stream.name, streamId=sid, playbackId=stream.playback_id,
+                 record=False, ingestMode='PUSH', playbackPolicy=None, streamKey=key,
+                 pushTargets=[], recordings={'totalCount': 0})
+    expected = f'https://{frameworks_live.US_EDGE}/route-1/webrtc/{key}'
+    meta = dict(tenantId='', streamId=stream.relay_id, recordingEnabled=False)
+    primary = dict(clusterId='media-us-1', whipUrl=expected)
+    if fault == 'tenant':
+        meta['tenantId'] = 'someone-else'
+    if fault == 'tenant-missing':
+        del meta['tenantId']
+    if fault == 'no-access':
+        us['accessLevel'] = 'none'
+    if fault == 'another-stream':
+        meta['streamId'] = 'another-stream'
+    if fault == 'recording':
+        meta['recordingEnabled'] = True
+    if fault == 'wrong-cluster':
+        primary['clusterId'] = 'media-eu-1'
+    if fault == 'wrong-edge':
+        primary['whipUrl'] = expected.replace('.network/', '.network.invalid/')
+    if fault == 'query':
+        primary['whipUrl'] += '?redirect=outside'
+    if fault == 'path':
+        primary['whipUrl'] = expected.replace('/route-1/', '/../')
+    if fault == 'paid':
+        status['automaticTopup']['enabled'] = True
+
+    def send(query, variables=None, **options):
+        if query == frameworks_live.FREE_STATUS:
+            return status
+        if query == frameworks_live.INGEST:
+            assert variables['key'] == key
+            if fault == 'different-key':
+                owned['streamKey'] = 'different-secret-key'
+            return {'resolveIngestEndpoint': {'primary': primary, 'metadata': meta}}
+        assert variables == {'id': stream.relay_id}
+        return {'stream': dict(owned)}
+
+    monkeypatch.setattr(provider, '_graphql', send)
+    if fault == 'none':
+        assert provider.owner_ingest(stream) == (expected, key)
+    else:
+        with pytest.raises(ProbeError):
+            provider.owner_ingest(stream)
+
+
+
+def test_private_whip_sends_stereo_opus_without_provider_url_in_arguments(monkeypatch):
+    from unittest.mock import MagicMock
+    mock = MagicMock()
+    monkeypatch.setattr(probe.subprocess, 'Popen', mock)
+    remote = 'https://ingest.frameworks.network/webrtc/private'
+    with probe._publisher('ffmpeg', remote, 'ingest.frameworks.network'):
+        args = mock.call_args.args[0]
+        assert args[args.index('-c:a')+1] == 'libopus'
+        assert args[args.index('-ac')+1] == '2'
+        assert args[-1].startswith('http://127.0.0.1:')
+        assert remote not in args
+
+
+def test_media_denial_checks_are_isolated_from_signed_cookies_and_api_credentials():
+    observed = []
+    host = 'edge.frameworks.network'
+    url = 'https://' + host + '/synthetic.m3u8'
+
+    def handler(request):
+        assert 'cookie' not in request.headers and 'authorization' not in request.headers
+        assert 'api_token' not in request.url.params
+        viewer = request.url.params.get('fwjwt')
+        observed.append(viewer)
+        if viewer == 'owner':
+            return httpx.Response(200, headers={'Set-Cookie': 'signed=true; Secure; Path=/'},
+                                  content=b'#EXTM3U\npart.ts\n')
+        return httpx.Response(403)
+
+    with httpx.Client(transport=httpx.MockTransport(handler), auth=('api', 'fixture'),
+                      params={'api_token': 'fixture'}, cookies={'old': 'fixture'}) as client:
+        assert probe._manifest(client, url, host, 'owner', 'wrong') == ['part.ts']
+        assert client.cookies.get('signed') == 'true'
+    assert observed == ['owner', None, 'wrong']

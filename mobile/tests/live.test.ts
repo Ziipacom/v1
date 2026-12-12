@@ -120,6 +120,23 @@ test("FrameWorks routes are separately validated for WHIP and public playback", 
     detail: "Private encoder credentials.",
   };
   assert.equal(checkedIngest(receipt, "broadcast-one"), receipt);
+  const regional =
+    "https://edge-us-1.media-us-1.frameworks.network/route-1/webrtc/" + key;
+  assert.equal(
+    checkedIngest({ ...receipt, whip_url: regional }, "broadcast-one").whip_url,
+    regional,
+  );
+  for (const invalid of [
+    regional.replace("edge-us-1", "other"),
+    regional.replace("route-1", "x/y"),
+    regional.replace("route-1", "%2e%2e"),
+    regional + "?debug=1",
+    regional + "wrong",
+  ]) {
+    assert.throws(() =>
+      checkedIngest({ ...receipt, whip_url: invalid }, "broadcast-one"),
+    );
+  }
   assert.throws(() => checkedWhipUrl(endpoint));
   for (const url of [
     endpoint + "?redirect=elsewhere",

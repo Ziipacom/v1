@@ -40,6 +40,16 @@ export function mintSetupIssue(
   return "";
 }
 
+// Only for a new connection. Never request a wallet switch from config alone.
+export function initialMintNetwork(
+  config: WalletConfig,
+  kind: "mint_nft" | "create_token",
+) {
+  return (
+    [84532, 11155111].find((id) => !mintSetupIssue(config, id, kind)) ?? 84532
+  );
+}
+
 /** Check the actual transaction network before an external wallet can sign it. */
 export function assertWalletIntent(
   intent: Intent,

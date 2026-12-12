@@ -278,12 +278,32 @@ def transport():
     return httpx.Client(timeout=httpx.Timeout(6, connect=3), trust_env=False, follow_redirects=False)
 
 
+# A Free tenant can prefer the EU gateway while the provider selects a
+# subscribed shared US edge. Pin the observed node, never a tenant wildcard.
+US_CLUSTER = 'media-us-1'
+US_EDGE = 'edge-us-1.media-us-1.frameworks.network'
+
+
+def pinned_us_edge(config):
+    return (config.cluster_id == 'media-eu-1'
+            and config.ingest_host == 'edge-ingest.media-eu-1.frameworks.network'
+            and config.playback_host == 'edge-egress.media-eu-1.frameworks.network')
+
+
+def playback_host(config, url):
+    # Also used when checking an old manifest after provider access changes.
+    if pinned_us_edge(config) and isinstance(url, str) and url.startswith('https://' + US_EDGE + '/'):
+        return US_EDGE
+    return config.playback_host
+
+
 class FrameWorks:
     stream_type = Stream
 
     def __init__(self, config, client):
         self.config = config
         self.client = client
+        self._us_shared = False
 
     def _graphql(self, query, variables=None, viewer=None, *, allow_missing_stream=False):
         headers = {'Authorization': 'Bearer ' + self.config.api_token.get_secret_value(),
@@ -314,6 +334,7 @@ class FrameWorks:
         return _object(payload.get('data'))
 
     def assert_free_route(self):
+        self._us_shared = False
         result = self._graphql(FREE_STATUS)
         billing = _object(result.get('billingStatus'))
         lifecycle = _object(result.get('billingLifecycle'))
@@ -343,6 +364,12 @@ class FrameWorks:
                                          self.config.ingest_host, self.config.playback_host)
         if resolved != self.config.cluster_id:
             raise ProbeError('The provider-selected official cluster differs from the configured cluster.')
+
+        shared = [c for c in caps['clusters'] if c.get('clusterId') == US_CLUSTER]
+        self._us_shared = (pinned_us_edge(self.config) and len(shared) == 1
+                           and shared[0].get('role') == 'subscribed'
+                           and shared[0].get('accessLevel') == 'shared'
+                           and shared[0].get('media') == {'ingest': True, 'playback': True})
 
     def create(self, name):
         if not self.stream_type.name_pattern.fullmatch(name):
@@ -401,12 +428,27 @@ class FrameWorks:
         resolved = _object(self._graphql(INGEST, {'key': key}).get('resolveIngestEndpoint'))
         endpoint = _object(resolved.get('primary'))
         metadata = _object(resolved.get('metadata'))
-        if (endpoint.get('clusterId') != self.config.cluster_id
-                or metadata.get('tenantId') != self.config.tenant_id
+        regional = self._us_shared and endpoint.get('clusterId') == US_CLUSTER
+        if ((not regional and endpoint.get('clusterId') != self.config.cluster_id)
                 or metadata.get('streamId') not in (stream.raw_id, stream.relay_id)
                 or metadata.get('recordingEnabled') is not False):
             raise ProbeError('FrameWorks did not resolve the verified recording-off Free ingest route.')
-        return media_url(endpoint.get('whipUrl'), self.config.ingest_host)
+        tenant = metadata.get('tenantId')
+        if regional and tenant == '':
+            # Public routing can redact ownership. Independently prove access to
+            # the exact recording-off stream and its key on the verified tenant.
+            owned = self.read_managed_stream(stream, with_key=True)
+            self._assert_policy(owned, stream)
+            if owned.get('streamKey') != key:
+                raise ProbeError('The regional route could not verify the stream owner.')
+        elif tenant != self.config.tenant_id:
+            raise ProbeError('The ingest route belongs to a different tenant.')
+        url = media_url(endpoint.get('whipUrl'), US_EDGE if regional else self.config.ingest_host)
+        if regional:
+            path = urlsplit(url).path
+            if not re.fullmatch(r'/[A-Za-z0-9_-]{1,64}/webrtc/' + re.escape(key), path) or '?' in url:
+                raise ProbeError('Unexpected regional WHIP path.')
+        return url
 
     def resolve_playback(self, stream, viewer):
         resolved = self._graphql(PLAYBACK, {'id': stream.playback_id}, viewer=viewer).get('resolveViewerEndpoint')
@@ -421,7 +463,13 @@ class FrameWorks:
         endpoint = _object(resolved.get('primary'))
         if str(endpoint.get('protocol', '')).upper() != 'HLS':
             raise ProbeError('FrameWorks did not return an HLS viewer route.')
-        return media_url(endpoint.get('url'), self.config.playback_host)
+        url = endpoint.get('url')
+        host = playback_host(self.config, url)
+        if host == US_EDGE and host != self.config.playback_host and not self._us_shared:
+            self.assert_free_route()
+            if not self._us_shared:
+                raise ProbeError('The regional viewer route is unavailable.')
+        return media_url(url, host)
 
     def read_exact_stream(self, stream):
         result = self._graphql(READ_STREAM_IDENTITY, {'id': stream.relay_id}, allow_missing_stream=True)

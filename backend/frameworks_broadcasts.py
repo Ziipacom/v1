@@ -9,7 +9,8 @@ from fastapi import HTTPException
 
 import httpx
 
-from frameworks_live import FrameWorks, FrameWorksRouteConfig, ProbeError, Stream, media_url, transport
+from frameworks_live import (US_EDGE, FrameWorks, FrameWorksRouteConfig, ProbeError,
+                             Stream, media_url, playback_host, transport)
 
 
 PROVIDER = 'frameworks'
@@ -58,7 +59,9 @@ class FrameWorksBroadcasts(FrameWorks):
             raise ProbeError('FrameWorks returned an invalid WHIP credential.')
         endpoint = self.resolve_ingest(stream, raw)
         parsed = urlsplit(endpoint)
-        if parsed.path != '/webrtc/' + key or parsed.query:
+        regional = (parsed.hostname == US_EDGE and self._us_shared and
+                    re.fullmatch(r'/[A-Za-z0-9_-]{1,64}/webrtc/' + re.escape(key), parsed.path))
+        if (not regional and parsed.path != '/webrtc/' + key) or parsed.query:
             raise ProbeError('FrameWorks returned an unsupported WHIP URL.')
         return endpoint, key
 
@@ -76,7 +79,7 @@ class FrameWorksBroadcasts(FrameWorks):
         return True, self.public_hls_url(url) if url is not None else None
 
     def public_hls_url(self, value):
-        url = media_url(value, self.config.playback_host)
+        url = media_url(value, playback_host(self.config, value))
         parsed = urlsplit(url)
         if (len(url) > 1000 or parsed.query or '%' in url or '..' in parsed.path
                 or not parsed.path.endswith('.m3u8')):
