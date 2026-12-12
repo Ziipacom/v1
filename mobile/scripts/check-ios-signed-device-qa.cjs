@@ -82,4 +82,4 @@ function assertSignedDeviceQaBuild(env) {
   ) throw new Error("Configure Ziipa's reviewed Apple export declaration before building.");
 }
 
-module.exports = { assertSignedDeviceQaConfig, assertSignedDeviceQaBuild };
+module.exports = { assertSignedDeviceQaConfig, assertSignedDeviceQaBuild, productionEnv };

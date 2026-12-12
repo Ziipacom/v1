@@ -2,6 +2,7 @@
 // The unrestricted production release contract remains separate and unchanged.
 const env = process.env;
 const scopes = {
+  "ios-full-internal-testflight": { platform: "ios", check: "./check-ios-full-internal-testflight.cjs" },
   "ios-signed-device-qa": { platform: "ios", check: "./check-ios-signed-device-qa.cjs" },
   "ios-internal-testflight": { platform: "ios", check: "./check-ios-internal-testflight.cjs" },
   "ios-external-testflight": { platform: "ios", check: "./check-ios-external-testflight.cjs" },
@@ -23,6 +24,7 @@ if (requested.some((value) => value !== undefined && value !== "")) {
     process.exit(1);
   }
   const check = require(scopes[scope].check);
+  if (scope === "ios-full-internal-testflight") check.assertFullTestFlight(env, true);
   if (scope === "android-play-internal") check.assertPlayInternalConfig(env);
   if (scope === "ios-signed-device-qa") {
     try {

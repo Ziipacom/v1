@@ -22,6 +22,12 @@ if (storeKitSandboxTestflight)
     .assertStoreKitSandboxEnvironment(process.env);
 const limitedTestflight =
   internalTestflight || externalTestflight || storeKitSandboxTestflight;
+const fullTestFlightScope = "ios-full-internal-testflight";
+const fullTestFlight =
+  process.env.ZIIPA_BUILD_SCOPE === fullTestFlightScope ||
+  process.env.EXPO_PUBLIC_BUILD_SCOPE === fullTestFlightScope;
+if (fullTestFlight)
+  require("./scripts/check-ios-full-internal-testflight.cjs").assertFullTestFlight(process.env);
 const signedDeviceQaScope = "ios-signed-device-qa";
 const signedDeviceQa =
   process.env.ZIIPA_BUILD_SCOPE === signedDeviceQaScope ||
@@ -39,6 +45,7 @@ const admobReleaseAds =
   !portal &&
   !limitedTestflight &&
   !signedDeviceQa &&
+  !fullTestFlight &&
   !playInternal &&
   identifier === "com.ziipa.app" &&
   process.env.ZIIPA_ADMOB_RELEASE_ADS === "true";
@@ -90,7 +97,7 @@ const config: ExpoConfig = {
   version: "1.0.25",
   platforms: playInternal
     ? ["android"]
-    : limitedTestflight || signedDeviceQa
+    : limitedTestflight || signedDeviceQa || fullTestFlight
     ? ["ios"]
     : portal
       ? ["web"]
@@ -109,7 +116,7 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   icon: "./assets/brand/ziipa-favicon.png",
   ios: {
-    ...(limitedTestflight || signedDeviceQa ? { appleTeamId: "L6WH6BD2N5" } : {}),
+    ...(limitedTestflight || signedDeviceQa || fullTestFlight ? { appleTeamId: "L6WH6BD2N5" } : {}),
     bundleIdentifier: production ? identifier : `${identifier}.preview`,
     buildNumber: "1",
     supportsTablet: false,
@@ -277,6 +284,9 @@ const config: ExpoConfig = {
     variant: production ? "production" : "preview",
     ...(admobTestAds ? { admobTestAds: true } : {}),
     ...(admobReleaseAds ? { admobReleaseAds: true } : {}),
+    ...(fullTestFlight
+      ? { buildScope: fullTestFlightScope, publicReleaseAllowed: false, externalDistributionAllowed: false, deviceQA: "pending" }
+      : {}),
     ...(signedDeviceQa
       ? { buildScope: signedDeviceQaScope, publicReleaseAllowed: false }
       : {}),

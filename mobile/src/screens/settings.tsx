@@ -1,3 +1,4 @@
+import * as Application from "expo-application";
 import { InfoTip } from "../components/info-tip";
 import { HelpLabel } from "../components/help-label";
 import { Sheet } from "../components/floating";
@@ -429,6 +430,11 @@ function ScopedSettingsScreen({
   const policyPanel = (
     <View style={[styles.panel, desktop && workspace.panel]}>
       <Text style={styles.heading}>Help & policies</Text>
+      {!!Application.nativeApplicationVersion && !!Application.nativeBuildVersion && (
+        <Text selectable style={styles.small}>
+          Ziipa {Application.nativeApplicationVersion} ({Application.nativeBuildVersion})
+        </Text>
+      )}
       {(["privacy", "terms", "community"] as const).map((kind) => (
         <SettingsLink
           key={kind}
@@ -783,18 +789,6 @@ export function LegalScreen({
       }
     >
       <Text style={styles.title}>{policy.title}</Text>
-      {url ? (
-        <Action
-          title={betaPrivacy ? "Open beta privacy notice" : "Read on ziipa.com"}
-          secondary
-          onPress={() =>
-            void Linking.openURL(url).catch(() =>
-              setError("Could not open the policy. Please try again."),
-            )
-          }
-        />
-      ) : null}
-      {!!error && <Notice error text={error} />}
       {betaPrivacy ? (
         <Text
           style={styles.body}
@@ -807,6 +801,18 @@ export function LegalScreen({
           </View>
         ))
       )}
+      {url ? (
+        <Action
+          title={betaPrivacy ? "Open beta privacy notice" : "Read on ziipa.com"}
+          secondary
+          onPress={() =>
+            void Linking.openURL(url).catch(() =>
+              setError("Could not open the policy. Please try again."),
+            )
+          }
+        />
+      ) : null}
+      {!!error && <Notice error text={error} />}
     </ScrollView>
   );
 }
