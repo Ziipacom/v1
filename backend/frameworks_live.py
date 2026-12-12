@@ -74,6 +74,9 @@ PLAYBACK = '''query ZiipaSyntheticViewer($id: String!) {
     metadata { contentId isLive }
   }
 }'''
+READ_STREAM_IDENTITY = '''query ZiipaSyntheticIdentity($id: ID!) {
+  stream(id: $id) { id streamId playbackId name }
+}'''
 READ_STREAM = '''query ZiipaSyntheticStream($id: ID!) {
   stream(id: $id) {
     ''' + STREAM_IDENTITY + ' ' + PLAYBACK_POLICY + '''
@@ -265,7 +268,7 @@ class FrameWorks:
         self.config = config
         self.client = client
 
-    def _graphql(self, query, variables=None, viewer=None):
+    def _graphql(self, query, variables=None, viewer=None, *, allow_missing_stream=False):
         headers = {'Authorization': 'Bearer ' + self.config.api_token.get_secret_value(),
                    'Accept': 'application/json'}
         if viewer is not None:
@@ -283,7 +286,13 @@ class FrameWorks:
                 payload = _object(json.loads(buffer))
         except (httpx.HTTPError, ValueError, UnicodeDecodeError):
             raise ProbeError('The FrameWorks control-plane response was unavailable or invalid.') from None
-        if payload.get('errors'):
+        errors = payload.get('errors')
+        if errors:
+            data = payload.get('data')
+            if allow_missing_stream and data == {'stream': None} and isinstance(errors, list) and len(errors) == 1:
+                error = _object(errors[0])
+                if error.get('path') == ['stream'] and _object(error.get('extensions')).get('code') == 'NOT_FOUND':
+                    return data
             raise ProbeError('FrameWorks did not verify the requested operation completely.')
         return _object(payload.get('data'))
 
@@ -397,8 +406,8 @@ class FrameWorks:
             raise ProbeError('FrameWorks did not return an HLS viewer route.')
         return media_url(endpoint.get('url'), self.config.playback_host)
 
-    def read_stream(self, stream):
-        result = self._graphql(READ_STREAM, {'id': stream.relay_id})
+    def read_exact_stream(self, stream):
+        result = self._graphql(READ_STREAM_IDENTITY, {'id': stream.relay_id}, allow_missing_stream=True)
         if 'stream' not in result:
             raise ProbeError('FrameWorks did not return the requested stream lookup.')
         raw = result['stream']
@@ -407,9 +416,10 @@ class FrameWorks:
         return raw
 
     def verify_stream(self, stream):
-        raw = _object(self.read_stream(stream))
+        raw = _object(self._graphql(READ_STREAM, {'id': stream.relay_id}).get('stream'))
         count = _object(raw.get('recordings')).get('totalCount')
-        if (raw.get('record') is not False or raw.get('ingestMode') != 'PUSH' or raw.get('pushTargets') != []
+        if (Stream.from_provider(raw, stream.name) != stream or raw.get('record') is not False
+                or raw.get('ingestMode') != 'PUSH' or raw.get('pushTargets') != []
                 or type(count) is not int or count != 0):
             raise ProbeError('FrameWorks did not verify the expected recording-off, relay-free stream.')
         self._assert_policy(raw, stream)

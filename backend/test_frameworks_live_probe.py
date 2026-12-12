@@ -156,7 +156,7 @@ def test_official_cluster_name_collision_is_not_routed():
 
 class FakeGateway:
     def __init__(self, lease, *, public_segment=False, foreign_route=None, ambiguous_create=False,
-                 pending_delete=False, stale_playback=False):
+                 pending_delete=False, stale_playback=False, deep_read_error=False, identity_error=None):
         self.lease = lease
         self.name = self.policy = None
         self.live = self.deleted = False
@@ -166,6 +166,8 @@ class FakeGateway:
         self.ambiguous_create = ambiguous_create
         self.pending_delete = pending_delete
         self.stale_playback = stale_playback
+        self.deep_read_error = deep_read_error
+        self.identity_error = identity_error
 
     def stream(self):
         return {'id': 'U3RyZWFtOjEyMw==', 'streamId': '51dd7343-a238-43bc-8b23-6735cf494fcc',
@@ -220,8 +222,19 @@ class FakeGateway:
                                            'allowed': claims[CLAIM] == 'synthetic-123'}}
         elif operation == 'ZiipaSyntheticStream':
             assert variables['id'] == self.stream()['id']
+            if self.deep_read_error:
+                return httpx.Response(200, json={'data': {'stream': None}, 'errors': [
+                    {'path': ['stream', 'recordings'], 'extensions': {'code': 'UNAVAILABLE'}}]})
             data = {'stream': None if self.deleted else dict(self.stream(), ingest={'isLive': self.live},
                                                              recordings={'totalCount': 0}, pushTargets=[])}
+        elif operation == 'ZiipaSyntheticIdentity':
+            assert variables['id'] == self.stream()['id']
+            if self.identity_error:
+                path, code = self.identity_error
+                return httpx.Response(200, json={'data': {'stream': None}, 'errors': [
+                    {'path': path, 'extensions': {'code': code}}]})
+            identity = {attr: self.stream()[attr] for attr in ('id', 'streamId', 'playbackId', 'name')}
+            data = {'stream': None if self.deleted else identity}
         elif operation == 'ZiipaSyntheticIngest':
             assert self.policy and variables['key'] == 'TEST-INGEST-ONLY-000000'
             data = {'resolveIngestEndpoint': {'primary': {'whipUrl': 'https://ingest.frameworks.network/whip/secret',
@@ -324,9 +337,39 @@ def test_pending_delete_preserves_lease_without_credentials(tmp_path, mock_publi
         state = lease.read_text()
         assert 'synthetic-123' in state
         assert all(secret not in state for secret in ('TOKEN', 'INGEST', 'private', 'tkn', 'fwjwt'))
-        gateway.deleted = True  # Provider finishes the pending operation after the CLI exits.
-        probe._cleanup(provider, lease, json.loads(state))
-    assert gateway.calls.count('ZiipaSyntheticDelete') == 1 and not lease.exists()
+        assert json.loads(state)['delete_attempted'] is True
+        gateway.deleted = True  # The accepted deletion already hides the stream.
+        gateway.identity_error = (['stream'], 'NOT_FOUND')
+        with pytest.raises(ProbeError, match='completed synthetic stream deletion'):
+            probe._cleanup(provider, lease, json.loads(state))
+        assert lease.exists() and json.loads(lease.read_text())['delete_attempted'] is True
+        gateway.pending_delete = False
+        probe._cleanup(provider, lease, json.loads(lease.read_text()))
+    assert gateway.calls.count('ZiipaSyntheticDelete') == 3 and not lease.exists()
+
+
+def test_nested_stream_read_failure_does_not_block_exact_cleanup(tmp_path):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, deep_read_error=True)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        with pytest.raises(ProbeError, match='requested operation'):
+            probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
+    assert gateway.calls[-3:] == ['ZiipaSyntheticStream', 'ZiipaSyntheticIdentity', 'ZiipaSyntheticDelete']
+    assert gateway.deleted and not lease.exists()
+
+
+@pytest.mark.parametrize(('error', 'message'), [
+    ((['stream'], 'FORBIDDEN'), 'requested operation'),
+    ((['stream', 'recordings'], 'NOT_FOUND'), 'requested operation'),
+    ((['stream'], 'NOT_FOUND'), 'inconsistent synthetic stream'),
+])
+def test_missing_or_inaccessible_identity_cannot_clear_conflicting_lease(tmp_path, error, message):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, deep_read_error=True, identity_error=error)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        with pytest.raises(ProbeError, match=message):
+            probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
+    assert 'ZiipaSyntheticDelete' not in gateway.calls and lease.exists()
 
 
 def test_confirmed_delete_can_retry_stale_playback_without_redeleting(tmp_path, mock_publisher):

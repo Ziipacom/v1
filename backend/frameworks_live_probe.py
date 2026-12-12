@@ -273,12 +273,19 @@ def _cleanup(provider, lease, state):
         state['stream'] = asdict(stream)
         _save(lease, state)
     stream = Stream(**state['stream'])
+    if state.get('name') != stream.name:
+        raise ProbeError('The local synthetic lease has inconsistent stream identity.')
     if state.get('deleted') is not True:
-        if provider.read_stream(stream) is None:
-            if provider.find(stream.name) is not None:
-                raise ProbeError('FrameWorks returned inconsistent synthetic stream lookup results.')
-        elif not provider.delete(stream):
-            raise ProbeError('FrameWorks has not completed synthetic stream deletion. Retry cleanup.')
+        if state.get('delete_attempted') is True or provider.read_exact_stream(stream) is not None:
+            # A pending deletion hides the stream before provider cleanup finishes.
+            # Journal the attempt before the mutation so a retry needs a final receipt.
+            if state.get('delete_attempted') is not True:
+                state['delete_attempted'] = True
+                _save(lease, state)
+            if not provider.delete(stream):
+                raise ProbeError('FrameWorks has not completed synthetic stream deletion. Retry cleanup.')
+        elif provider.find(stream.name) is not None:
+            raise ProbeError('FrameWorks returned inconsistent synthetic stream lookup results.')
         state['deleted'] = True
         _save(lease, state)
     if 'playback' in state:
