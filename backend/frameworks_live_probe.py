@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -282,7 +283,15 @@ def _cleanup(provider, lease, state):
             if state.get('delete_attempted') is not True:
                 state['delete_attempted'] = True
                 _save(lease, state)
-            if not provider.delete(stream):
+            # A different API principal can also get NOT_FOUND. Bind the
+            # accepted mutation to the same tenant and high-entropy API token.
+            scope = hashlib.sha256(provider.config.api_token.get_secret_value().encode()).hexdigest()
+            if 'pending_scope' in state and state['pending_scope'] != scope:
+                raise ProbeError('FrameWorks did not confirm cleanup with the original credential.')
+            retry = state.get('pending_scope') == scope
+            if not provider.delete(stream, after_pending=retry):
+                state['pending_scope'] = scope
+                _save(lease, state)
                 raise ProbeError('FrameWorks has not completed synthetic stream deletion. Retry cleanup.')
         elif provider.find(stream.name) is not None:
             raise ProbeError('FrameWorks returned inconsistent synthetic stream lookup results.')
@@ -303,6 +312,7 @@ def run_probe(provider, lease, ffmpeg):
     provider.assert_free_route()
     state = {'name': 'ziipa-synthetic-' + uuid4().hex, 'tenant': provider.config.tenant_id}
     _save(lease, state)  # Journal before the non-idempotent provider create.
+    failure = None
     try:
         stream, raw = provider.create(state['name'])
         state['stream'] = asdict(stream)
@@ -330,8 +340,18 @@ def run_probe(provider, lease, ffmpeg):
                             return
                 time.sleep(1)
         raise ProbeError('The bounded stream did not verify changing video and decoded audio.')
+    except ProbeError as exc:
+        failure = exc
+        raise
     finally:
-        _cleanup(provider, lease, state)
+        try:
+            _cleanup(provider, lease, state)
+        except ProbeError as cleanup_error:
+            # Keep the primary failure visible even when the outbox is slow.
+            # Only ProbeError messages are sanitized for operator output.
+            if failure is not None:
+                raise ProbeError(f'{failure} {cleanup_error}') from None
+            raise
 
 
 def main(argv=None):

@@ -92,7 +92,11 @@ FIND_STREAM = '''query ZiipaSyntheticFind($name: String!) {
   }
 }'''
 DELETE_STREAM = '''mutation ZiipaSyntheticDelete($id: ID!) {
-  deleteStream(id: $id) { __typename ... on DeleteSuccess { success deletedId pending } }
+  deleteStream(id: $id) {
+    __typename
+    ... on DeleteSuccess { success deletedId pending }
+    ... on NotFoundError { code resourceType resourceId }
+  }
 }'''
 
 
@@ -458,8 +462,17 @@ class FrameWorks:
             raise ProbeError('More than one provider stream matched the synthetic lease.')
         return matching[0] if matching else None
 
-    def delete(self, stream):
+    def delete(self, stream, *, after_pending=False):
         result = _object(self._graphql(DELETE_STREAM, {'id': stream.relay_id}).get('deleteStream'))
+        # The provider's deletion lookup includes soft-deleted streams, unlike
+        # stream(id). Only a repeat mutation for an acknowledged request can
+        # return a final, exact missing-resource result after outbox cleanup.
+        if (after_pending and result.get('__typename') == 'NotFoundError'
+                and result.get('code') == 'NOT_FOUND' and result.get('resourceType') == 'Stream'
+                and result.get('resourceId') in (stream.relay_id, stream.raw_id)):
+            if self.read_exact_stream(stream) is None and self.find(stream.name) is None:
+                return True
+            raise ProbeError('FrameWorks returned conflicting deletion evidence.')
         if (result.get('__typename') != 'DeleteSuccess' or result.get('success') is not True
                 or result.get('deletedId') not in (stream.relay_id, stream.raw_id)
                 or type(result.get('pending')) is not bool):

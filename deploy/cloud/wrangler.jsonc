@@ -1,0 +1,10 @@
+{
+  "name": "ziipa-automation",
+  "main": "clock.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "CLOCK", "class_name": "Clock" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Clock"] }],
+  "observability": { "enabled": false }
+}

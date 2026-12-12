@@ -285,7 +285,7 @@ def next_wakeup_at(session):
     return min(deadlines) if deadlines else None
 
 
-def run_worker(stop, *, once=False, coordinator=cache, session_factory=SessionLocal, clock=time.monotonic):
+def run_worker(stop, *, once=False, coordinator=cache, session_factory=SessionLocal, clock=time.monotonic, notify_due=None):
     identity = str(uuid.uuid4())
     key = heartbeat_key()
     hint_key = wake_key()
@@ -335,6 +335,9 @@ def run_worker(stop, *, once=False, coordinator=cache, session_factory=SessionLo
                 if should_scan:
                     with session_factory() as session:
                         next_due = next_wakeup_at(session)
+                    if notify_due is not None:
+                        # Never hold a database connection during the HTTPS handoff.
+                        notify_due(next_due)
                 from campaign_worker import heartbeat as campaign_heartbeat
                 campaign_heartbeat(coordinator)
                 from calendar_worker import heartbeat as calendar_heartbeat
@@ -342,7 +345,7 @@ def run_worker(stop, *, once=False, coordinator=cache, session_factory=SessionLo
                 from live_recordings_worker import heartbeat as recording_heartbeat
                 recording_heartbeat(coordinator)
                 from notification_worker import heartbeat as notification_heartbeat
-                notification_heartbeat()
+                notification_heartbeat(coordinator)
                 if once:
                     return
             except Exception:

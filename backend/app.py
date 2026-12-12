@@ -173,8 +173,10 @@ async def lifespan(app):
     # Hosted demos and production must use the versioned startup migrations.
     if settings.environment.lower() in {'development', 'test'}:
         Base.metadata.create_all(engine)
+    from hosted_automation import automation
     try:
-        yield
+        async with automation(app):
+            yield
     finally:
         cache.close()
         engine.dispose()
@@ -484,6 +486,8 @@ from personal_media import router as personal_media_router
 app.include_router(personal_media_router)
 from media_workflows import router as media_workflows_router
 app.include_router(media_workflows_router)
+from hosted_automation import router as alarm_router
+app.include_router(alarm_router)
 from assistant_api import router as assistant_router
 app.include_router(assistant_router)
 from music_api import router as music_router

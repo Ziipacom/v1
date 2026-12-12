@@ -259,7 +259,9 @@ def configuration():
             'tools': [{'id': tool, 'title': title} for tool, title in TOOLS.items()], 'skills': list(TOOLS),
             'detail': ('Private model inference with reviewed Ziipa tools. Media files are not sent to the model.' if available else
                        'Guided commands are available. Open-ended AI requires the optional free local model.'),
-            'privacy': 'Private context stays in this API and its local model. Memories are explicit and editable. No automatic posting or payments.'}
+            'privacy': ('Messages and limited workspace context go to Ziipa’s hosted AI. No automatic posting or payments.'
+                        if config.inference_url and config.local_ai_enabled else
+                        'Private context stays in this API and its local model. Memories are explicit and editable. No automatic posting or payments.')}
 
 
 @router.get('/permissions')

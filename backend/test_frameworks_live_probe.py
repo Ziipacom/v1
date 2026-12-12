@@ -164,6 +164,7 @@ class FakeGateway:
         self.public_segment = public_segment
         self.foreign_route = foreign_route
         self.ambiguous_create = ambiguous_create
+        self.missing_delete = None
         self.pending_delete = pending_delete
         self.stale_playback = stale_playback
         self.deep_read_error = deep_read_error
@@ -250,6 +251,8 @@ class FakeGateway:
                                           'pageInfo': {'hasNextPage': False}}}
         elif operation == 'ZiipaSyntheticDelete':
             assert not self.live and variables['id'] == self.stream()['id']
+            if self.missing_delete is not None:
+                return httpx.Response(200, json={'data': {'deleteStream': self.missing_delete}})
             self.deleted = not self.pending_delete
             data = {'deleteStream': {'__typename': 'DeleteSuccess', 'success': True,
                                      'deletedId': self.stream()['id'], 'pending': self.pending_delete}}
@@ -394,3 +397,46 @@ def test_ffmpeg_does_not_inherit_provider_credentials(monkeypatch):
     assert 'ZIIPA_FRAMEWORKS_API_TOKEN' not in probe._ffmpeg_env()
     assert 'ZIIPA_FRAMEWORKS_PLAYBACK_PEM' not in probe._ffmpeg_env()
     assert probe._ffmpeg_env()['PROBE_TEST_CHILD_INHERIT'] == 'public'
+
+
+def test_delayed_delete_requires_same_principal_exact_confirmations_and_closed_playback(tmp_path, mock_publisher):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, pending_delete=True)
+    mock_publisher(gateway)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        provider = FrameWorks(_config(), client)
+        with pytest.raises(ProbeError, match='Retry cleanup'):
+            probe.run_probe(provider, lease, 'unused-ffmpeg')
+        state = json.loads(lease.read_text())
+        missing = dict(__typename='NotFoundError', resourceType='Stream',
+                       resourceId=gateway.stream()['id'], code='NOT_FOUND')
+        gateway.missing_delete = missing
+        with pytest.raises(ProbeError, match='conflicting'):
+            probe._cleanup(provider, lease, state)
+        gateway.deleted = True
+        for field in ('resourceId', 'resourceType', 'code', '__typename'):
+            gateway.missing_delete = {**missing, field: 'other'}
+            with pytest.raises(ProbeError, match='did not confirm'):
+                probe._cleanup(provider, lease, state)
+        gateway.missing_delete = missing
+        other = FrameWorks(replace(_config(), api_token=SecretStr('OTHER_API_TOKEN')), client)
+        with pytest.raises(ProbeError, match='did not confirm'):
+            probe._cleanup(other, lease, state)
+        with pytest.raises(ProbeError, match='did not confirm'):
+            probe._cleanup(provider, lease, {k: v for k, v in state.items() if k != 'pending_scope'})
+        assert lease.exists()
+        gateway.stale_playback = True
+        with pytest.raises(ProbeError, match='not verified closed'):
+            probe._cleanup(provider, lease, state)
+        gateway.stale_playback = False
+        probe._cleanup(provider, lease, json.loads(lease.read_text()))
+        assert not lease.exists()
+
+
+def test_probe_preserves_initial_failure_when_cleanup_is_pending(tmp_path):
+    lease = tmp_path / 'lease.json'
+    gateway = FakeGateway(lease, pending_delete=True, deep_read_error=True)
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        with pytest.raises(ProbeError, match='requested operation.*Retry cleanup'):
+            probe.run_probe(FrameWorks(_config(), client), lease, 'unused-ffmpeg')
+    assert lease.exists() and 'TOKEN' not in lease.read_text()
