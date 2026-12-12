@@ -9,6 +9,7 @@ import json
 import re
 from urllib.parse import urlsplit
 import uuid
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -407,7 +408,7 @@ def check_frameworks_broadcaster(session, owner):
     from account_services import AccountState, PrivacyInput
     from age_policy import access_band
     if access_band(session, owner) != '18+':
-        raise HTTPException(403, 'Confirm adult eligibility before broadcasting.')
+        raise HTTPException(403, 'Check your account eligibility in Settings before broadcasting.')
     account = session.get(AccountState, owner.id)
     privacy = PrivacyInput(**(account.privacy or {})) if account else PrivacyInput()
     if privacy.profile_visibility != 'public' or not privacy.discoverable:
@@ -901,6 +902,49 @@ def public_visible(session, row, viewer, discovery=False):
         if any(word.strip() and word.lower() in (row.title + ' ' + row.description).lower() for word in preferences['muted_words']):
             return False
     return True
+
+
+class BroadcastReport(BaseModel):
+    reason: Literal['sexual_content', 'child_safety', 'harassment', 'violence', 'other']
+
+
+def visible_broadcast_target(stream_id, user, session):
+    # Resolve the broadcaster on the server. A public playback URL or an
+    # arbitrary owner ID supplied by the viewer is never a moderation target.
+    row = session.scalar(select(LiveStream).where(
+        LiveStream.id == str(stream_id), LiveStream.publish_enabled.is_(True),
+        LiveStream.status == 'live').with_for_update())
+    if (not row or row.owner_id == user.id or not row.playback_url or not is_fresh(row)
+            or retired_studio_stream(row) or not public_visible(session, row, user)
+            or (row.provider == frameworks.PROVIDER and frameworks.route_config() is None)):
+        raise HTTPException(404, 'Broadcast unavailable.')
+    return row
+
+
+@router.post('/public/{stream_id}/report', status_code=201, dependencies=[Depends(guard)])
+def report_broadcast(stream_id: uuid.UUID, data: BroadcastReport, user: User = Depends(current_user),
+                     session: Session = Depends(db)):
+    from mobile_api import ContentReport
+    row = visible_broadcast_target(stream_id, user, session)
+    target = 'live:' + row.id
+    existing = session.scalar(select(ContentReport).where(
+        ContentReport.item_id == target, ContentReport.reporter_id == user.id,
+        ContentReport.reason == data.reason, ContentReport.status.in_(('open', 'reviewing'))))
+    if existing:
+        return {'id': existing.id, 'status': existing.status}
+    report = ContentReport(reporter_id=user.id, target_owner_id=row.owner_id,
+                           item_id=target, reason=data.reason, details=row.title)
+    session.add(report)
+    session.commit()
+    return {'id': report.id, 'status': report.status}
+
+
+@router.post('/public/{stream_id}/block', dependencies=[Depends(guard)])
+def block_broadcaster(stream_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
+    from mobile_api import BlockInput, block
+    row = visible_broadcast_target(stream_id, user, session)
+    block(BlockInput(user_id=row.owner_id), user, session)
+    return {'blocked': True}
 
 
 @router.get('/public', dependencies=[Depends(guard)])

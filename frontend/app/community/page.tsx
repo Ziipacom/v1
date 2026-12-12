@@ -12,6 +12,16 @@ export default function CommunityPage() {
       <p>
         Ziipa is operated by Niche Labs LLC. You must be 13 or older to use Ziipa.
       </p>
+      <section id="live">
+        <h2>Live broadcasts</h2>
+        <p>
+          Keep every broadcast suitable for viewers aged 13 and up. Nudity,
+          sexually explicit material and graphic violence are prohibited,
+          including in guest appearances, titles, thumbnails, audio and replays.
+          Get permission before showing other people. Stop the stream if a guest
+          breaks these rules or someone’s safety is at risk.
+        </p>
+      </section>
       <section>
         <h2>Respect other people</h2>
         <p>
@@ -41,7 +51,7 @@ export default function CommunityPage() {
       <section>
         <h2>Report or block</h2>
         <p>
-          Use Report on a post, comment, or message to flag it for review.
+          Use Report on a broadcast, post, comment, or message to flag it for review.
           In an Inbox conversation, use Block this person to block their messages.
           To send a concern directly to Ziipa, open Inbox and select Feedback.
         </p>

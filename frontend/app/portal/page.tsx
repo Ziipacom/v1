@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowUpRight, ArrowLeft, Eye, EyeOff } from 'lucide-react';
+import { ArrowUpRight, ArrowLeft, Eye, EyeOff, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
@@ -33,7 +33,7 @@ export default function Portal() {
   const [requirements, setRequirements] = useState<RegistrationRequirements | null>(null);
   const [requirementsUnavailable, setRequirementsUnavailable] = useState(false);
   const [requirementsAttempt, setRequirementsAttempt] = useState(0);
-  const [birthday, setBirthday] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState(false);
   const confirmingAge = shouldConfirmPortalAge(requestedMode, member);
   const registering = !member && mode === 'register';
   const needsAgeCheck = registering || confirmingAge;
@@ -70,24 +70,20 @@ export default function Portal() {
     finally { setLoading(false); }
   }
   useEffect(() => { void refresh(); }, []);
-  function submitBirthday(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!requirements) return;
-    const value = new FormData(event.currentTarget).get('birthday');
-    const result = checkBirthday(value, requirements.minimum_age);
-    if (result === 'eligible' && typeof value === 'string') {
-      setError('');
-      setBirthday(value);
-    } else {
-      setError(result === 'invalid' ? 'Enter a valid date of birth.' : 'You are not eligible for this Ziipa account.');
-    }
-  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    if (needsAgeCheck && (!requirements || !birthday || fields.get('policies') !== 'on')) {
-      setError('Complete the age check and accept the Ziipa policies to continue.');
-      return;
+    const birthday = fields.get('birthday');
+    if (needsAgeCheck) {
+      if (!requirements || !accepted || fields.get('policies') !== 'on') {
+        setError('Accept the Terms of Use and Community Rules to continue.');
+        return;
+      }
+      const result = checkBirthday(birthday, requirements.minimum_age);
+      if (result !== 'eligible') {
+        setError(result === 'invalid' ? 'Enter a valid date of birth.' : 'You are not eligible for this Ziipa account.');
+        return;
+      }
     }
     setBusy(true);
     setError('');
@@ -103,13 +99,13 @@ export default function Portal() {
     try {
       if (confirmingAge) {
         await api('/auth/confirm-age', eligibility, member?.id);
-        setBirthday(null);
+        setAccepted(false);
         await refresh();
         return;
       }
       const data = registering ? { ...credentials, name: fields.get('name'), ...eligibility } : credentials;
       const result = await api<{verification_required?: boolean; message?: string}>(`/auth/${mode}`, data);
-      setBirthday(null);
+      setAccepted(false);
       if (result.verification_required) {
         if (typeof credentials.email === 'string') setEmail(credentials.email);
         setMessage(result.message || 'Check your email to verify your account, then sign in.');
@@ -143,7 +139,7 @@ export default function Portal() {
   }
   async function logout() {
     setBusy(true); setError('');
-    try { await api('/auth/logout', {}, member?.id); setBirthday(null); setMember(null); }
+    try { await api('/auth/logout', {}, member?.id); setAccepted(false); setMember(null); }
     catch(e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -159,18 +155,7 @@ export default function Portal() {
         </div>
         <section className="auth-card">
           <h2>{confirmingAge ? 'Confirm your age' : registering ? 'Create a Ziipa account' : 'Sign in'}</h2>
-          {needsAgeCheck && !birthday ? (
-            requirements ? <form className="ziipa-form" onSubmit={submitBirthday}>
-              <label htmlFor="birthday">Date of birth</label>
-              <Input id="birthday" name="birthday" type="date" required />
-              <small>Ziipa uses your age to set up the right account protections.</small>
-              <Button className="form-button" type="submit">Continue<ArrowUpRight size={18}/></Button>
-              {error && <p className="form-error" role="alert">{error}</p>}
-            </form> : requirementsUnavailable ? <div className="ziipa-form">
-              <p role="alert">The age check couldn’t load.</p>
-              <Button type="button" onClick={() => setRequirementsAttempt(value => value + 1)}>Try again</Button>
-            </div> : <p role="status">Loading the age check…</p>
-          ) : <form key={confirmingAge ? 'confirm-age' : mode} className="ziipa-form" onSubmit={submit}>
+          <form key={confirmingAge ? 'confirm-age' : mode} className="ziipa-form" onSubmit={submit}>
             {registering && <>
               <label htmlFor="name">Your name</label>
               <Input id="name" name="name" autoComplete="name" required maxLength={100}/>
@@ -192,11 +177,28 @@ export default function Portal() {
               </div>
               {registering && <small>Use at least 12 characters and a unique password.</small>}
             </>}
-            {needsAgeCheck && <div className="portal-age-consent">
-              <input id="accept-policies" name="policies" type="checkbox" required />
-              <label htmlFor="accept-policies">I agree to the Ziipa policies linked below.</label>
-            </div>}
-            <Button className="form-button" type="submit" disabled={busy || (needsAgeCheck && !requirements)}>
+            {needsAgeCheck && <>
+              <label htmlFor="birthday">Date of birth</label>
+              <Input id="birthday" name="birthday" type="date" autoComplete="bday" required />
+              <div className="portal-age-consent">
+                <input id="accept-policies" name="policies" type="checkbox" checked={accepted}
+                  onChange={event => setAccepted(event.currentTarget.checked)} required disabled={busy} />
+                <label htmlFor="accept-policies">I agree to the Terms of Use and Community Rules, including the rules for Live.</label>
+                <a href="/community#live" aria-label="Read the Live rules" target="_blank" rel="noopener noreferrer">
+                  <Info size={17} aria-hidden="true" />
+                </a>
+              </div>
+              <nav className="portal-policy-links" aria-label="Review Ziipa policies">
+                <a href="/terms" target="_blank" rel="noopener noreferrer">Terms of Use</a>
+                <a href="/community" target="_blank" rel="noopener noreferrer">Community Rules</a>
+                <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+              </nav>
+              {requirementsUnavailable && <div role="alert">
+                Account setup couldn’t load.{' '}
+                <Button variant="link" type="button" onClick={() => setRequirementsAttempt(value => value + 1)}>Retry</Button>
+              </div>}
+            </>}
+            <Button className="form-button" type="submit" disabled={busy || (needsAgeCheck && (!requirements || !accepted))}>
               {busy ? 'Please wait…' : confirmingAge ? 'Confirm age' : registering ? 'Create account' : 'Sign in'}<ArrowUpRight size={18}/>
             </Button>
             {!needsAgeCheck && <Link href="/forgot-password" className="portal-recovery-link">Forgot password?</Link>}
@@ -207,7 +209,7 @@ export default function Portal() {
             )}
             {message && <p role="status">{message}</p>}
             {error && <p className="form-error" role="alert">{error}</p>}
-          </form>}
+          </form>
           {confirmingAge ? <div className="auth-switch">
             <Link href={framed ? '/portal?layout=frame' : '/studio/index.html'} replace>Continue to private Studio</Link>{' '}
             <Button variant="link" disabled={busy} onClick={() => void logout()}>Sign out</Button>{' '}
@@ -216,7 +218,7 @@ export default function Portal() {
             {mode === 'login' ? 'New to Ziipa?' : 'Already have an account?'}{' '}
             <Button variant="link" disabled={busy} onClick={() => {
               setMode(mode === 'login' ? 'register' : 'login');
-              setBirthday(null);
+              setAccepted(false);
               setShowPassword(false);
               setError('');
               setMessage('');
@@ -224,11 +226,11 @@ export default function Portal() {
               {mode === 'login' ? 'Create an account' : 'Sign in'}
             </Button>
           </div>}
-          <nav className="portal-policy-links" aria-label="Ziipa policies">
+          {!needsAgeCheck && <nav className="portal-policy-links" aria-label="Ziipa policies">
             <Link href="/privacy">Privacy</Link>
             <Link href="/terms">Terms of use</Link>
             <Link href="/community">Community rules</Link>
-          </nav>
+          </nav>}
         </section>
       </div>
     </main>

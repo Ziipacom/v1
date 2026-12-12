@@ -78,7 +78,7 @@ def identity(email='age-fixture@example.com'):
 
 def eligibility(dob='2013-12-11'):
     return {'eligibility_contract': 'eligibility-v2', 'date_of_birth': dob,
-            'accepted_policies': True, 'policy_version': '2026-12-11'}
+            'accepted_policies': True, 'policy_version': '2026-12-12'}
 
 
 def legacy_native():
@@ -94,7 +94,7 @@ def own_headers(response):
 @pytest.mark.parametrize(('dob', 'band'), [('2013-12-11', '13-15'), ('2010-12-11', '16-17'), ('2008-12-11', '18+')])
 def test_v2_registration_classifies_exact_birthdays_and_retains_only_band_metadata(h, path, dob, band):
     requirements = h.client.get(REQUIREMENTS)
-    assert requirements.json() == {'contract': 'eligibility-v2', 'policy_version': '2026-12-11', 'minimum_age': 13}
+    assert requirements.json() == {'contract': 'eligibility-v2', 'policy_version': '2026-12-12', 'minimum_age': 13}
     assert requirements.headers['cache-control'] == 'private, no-store'
     result = h.client.post(path, json={**identity(), **eligibility(dob)})
     assert result.status_code == 201, result.text
@@ -110,7 +110,7 @@ def test_v2_registration_classifies_exact_birthdays_and_retains_only_band_metada
     with h.sessions() as session:
         receipt = session.get(main.AccountAgeAttestation, own.json()['id'])
         assert receipt.age_band == band and receipt.eligibility_contract == 'eligibility-v2'
-        assert receipt.policy_version == '2026-12-11' and receipt.attested_at is not None
+        assert receipt.policy_version == '2026-12-12' and receipt.attested_at is not None
         assert session.get(mobile_api.PolicyAcceptance, receipt.owner_id) is None
         if band != '18+':
             assert session.get(account_services.AccountState, receipt.owner_id).privacy == {
@@ -124,6 +124,7 @@ def test_underage_future_invalid_and_mixed_payloads_never_create_accounts_or_ech
     candidates = [('2013-12-12', {}, 403), ('2027-01-01', {}, 422), ('2011-02-29', {}, 422),
                   ('2013-1-01', {}, 422), ('2010-12-15', {'adult_confirmed': True}, 422),
                   ('2010-12-15', {'accepted_policies': False}, 422),
+                  ('2010-12-15', {'policy_version': '2026-12-11'}, 422),
                   ('2010-12-15', {'accepted_policies': 1}, 422),
                   ('2010-12-15', {'policy_version': '2026-08-31'}, 422)]
     for dob, changes, expected in candidates:

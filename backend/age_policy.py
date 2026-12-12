@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 
 ELIGIBILITY_CONTRACT = 'eligibility-v2'
-ELIGIBILITY_POLICY_VERSION = '2026-12-11'
+ELIGIBILITY_POLICY_VERSION = '2026-12-12'
 LEGACY_ADULT_POLICY_VERSION = '2026-08-31'
 AgeBand = Literal['13-15', '16-17', '18+']
 AccessBand = Literal['13-15', '16-17', '18+', 'unknown']
@@ -23,7 +23,7 @@ class EligibilityInput(BaseModel):
     eligibility_contract: Literal['eligibility-v2']
     date_of_birth: SecretStr = Field(min_length=10, max_length=10, json_schema_extra={'format': 'date'})
     accepted_policies: Literal[True]
-    policy_version: Literal['2026-12-11']
+    policy_version: Literal['2026-12-12']
 
     @field_validator('accepted_policies', mode='before')
     @classmethod

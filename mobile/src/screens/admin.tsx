@@ -868,7 +868,9 @@ function ScopedAdministration({ navigation, route }: Props) {
                               {"\n"}
                               {report.comment_id
                                 ? `Comment ${report.comment_id}`
-                                : report.item_id
+                                : report.item_id?.startsWith("live:")
+                                  ? `Live broadcast ${report.item_id.slice(5)} · Creator ${report.target_owner_id ?? "unavailable"}`
+                                  : report.item_id
                                   ? `Creation ${report.item_id}`
                                   : "Target unavailable"}
                               {"\n"}

@@ -35,6 +35,16 @@ export default function TermsPage() {
         </p>
       </section>
       <section>
+        <h2>Live broadcasts</h2>
+        <p>
+          By accepting these terms, you agree to follow the{' '}
+          <Link href="/community#live">Live rules</Link>. Keep broadcasts and
+          replays suitable for viewers aged 13 and up. Nudity, sexually explicit
+          content and graphic violence are prohibited. Ziipa may remove
+          broadcasts or restrict accounts that violate these rules.
+        </p>
+      </section>
+      <section>
         <h2>Connected services</h2>
         <p>
           Third-party services have their own terms and may have account or

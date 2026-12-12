@@ -657,3 +657,33 @@ def test_actual_privacy_endpoint_stops_before_change_and_rolls_back_on_failure(h
     if not failure:
         assert h.state['suspended'] is True and h.state['isActive'] is False
         assert h.client.get('/api/live/public').json() == []
+
+
+def test_live_safety_uses_visible_stream_and_server_owned_target(harness):
+    h = harness
+    record = make_live(h)
+    url = '/api/live/public/' + record['id']
+    reason = {'reason': 'sexual_content'}
+    assert h.client.post(url + '/report', json=reason).status_code == 401
+    assert h.client.post(url + '/report', headers=AUTH, json=reason).status_code == 404
+    assert h.client.post(url + '/report', headers=OTHER, json={'reason': 'bad'}).status_code == 422
+    result = h.client.post(url + '/report', headers=OTHER, json=reason)
+    assert result.status_code == 201
+    assert_no_secrets(result)
+    assert h.client.post(url + '/report', headers=OTHER, json=reason).json() == result.json()
+    with Session(h.engine) as session:
+        report = session.scalars(select(mobile_api.ContentReport)).one()
+        assert (report.target_owner_id, report.reporter_id, report.reason) == (1, 2, 'sexual_content')
+        assert report.item_id == 'live:' + record['id'] and report.details == record['title']
+    assert h.client.post(url + '/block', headers=OTHER, json={}).json() == {'blocked': True}
+    assert h.client.get('/api/live/public', headers=OTHER).json() == []
+    assert h.client.get(url, headers=OTHER).status_code == 404
+    assert h.client.post(url + '/report', headers=OTHER, json=reason).status_code == 404
+    assert h.client.get('/api/live/public').json()[0]['id'] == record['id']
+
+
+def test_private_preparation_is_not_a_report_or_block_target(harness):
+    record = create(harness)
+    url = '/api/live/public/' + record['id']
+    for action in ('/report', '/block'):
+        assert harness.client.post(url + action, headers=OTHER, json={'reason': 'child_safety'}).status_code == 404

@@ -569,7 +569,7 @@ test("limited auth routes stale registration links to sign-in while public regis
     };
     let nodes = render();
     assert.equal(nodes.some((node) => node.type === "AgeOnboarding"), !internal);
-    assert.equal(nodes.some((node) => node.props.label === "Your name"), false);
+    assert.equal(nodes.some((node) => node.props.label === "Your name"), !internal);
     if (internal) {
       assert.equal(
         nodes.some(
@@ -608,13 +608,13 @@ test("limited auth routes stale registration links to sign-in while public regis
         accepted_policies: true,
         policy_version: "2026-12-11",
       };
-      nodes.find((node) => node.type === "AgeOnboarding")!.props.onContinue(declaration);
-      nodes = render();
       nodes.find((node) => node.props.label === "Your name")!.props.onChangeText("Creator");
       nodes.find((node) => node.props.label === "Email address")!.props.onChangeText("creator@example.test");
       nodes.find((node) => node.props.label === "Password · at least 12 characters")!.props.onChangeText("synthetic-password");
       nodes = render();
-      nodes.find((node) => node.props.title === "Create my account")!.props.onPress();
+      const agreement = nodes.find((node) => node.type === "AgeOnboarding")!;
+      assert.equal(agreement.props.actionTitle, "Create my account");
+      await agreement.props.onContinue(declaration);
       await new Promise<void>((resolve) => setImmediate(resolve));
       assert.deepEqual(signedIn, [
         ["creator@example.test", "synthetic-password", { name: "Creator", declaration }],

@@ -720,7 +720,7 @@ const policies = {
     sections: [
       [
         "Your account",
-        "Ziipa checks eligibility during account setup and uses age bands to apply account protections. Use accurate account information, keep your password private, and do not impersonate others.",
+        "You must be at least 13 to use Ziipa and meet any higher local age or guardian requirements. Use accurate account information, keep your password private, and do not impersonate others.",
       ],
       [
         "Your creations",
@@ -728,7 +728,7 @@ const policies = {
       ],
       [
         "Respect the community",
-        "Follow the community rules. Ziipa may remove violating content. Blocking and reporting are available on posts and comments. Contact support if you believe a removal is mistaken.",
+        "Follow the Community Rules, including the Live rules. Keep every broadcast and replay suitable for viewers aged 13 and up. Ziipa may remove violating content. Blocking and reporting are available on posts and comments. Contact support if you believe a removal is mistaken.",
       ],
       [
         "Connected services",
@@ -740,12 +740,16 @@ const policies = {
     title: "Community rules",
     sections: [
       [
+        "Live broadcasts",
+        "Keep broadcasts and replays suitable for viewers aged 13 and up. No nudity, sexually explicit material or graphic violence, including in guest appearances, titles, thumbnails or audio. Get permission from anyone you show. Stop the stream if a guest breaks these rules or someone’s safety is at risk.",
+      ],
+      [
         "Respect people",
         "No harassment, threats, hate speech, impersonation, doxxing, scams, or spam. Disagree with ideas without targeting people.",
       ],
       [
         "Protect the community",
-        "No sexual exploitation, child abuse material, non-consensual intimate content, instructions encouraging dangerous harm, or promotion of illegal activity. This release does not allow sexually explicit content.",
+        "No sexual exploitation, child abuse material, non-consensual intimate content, instructions encouraging dangerous harm, or promotion of illegal activity. Sexually explicit content is prohibited.",
       ],
       [
         "Respect ownership",
@@ -753,7 +757,7 @@ const policies = {
       ],
       [
         "Speak up",
-        `Use Report on a post or comment to flag it for review. Block a creator to hide their content. Contact ${supportEmail} for appeals or safety concerns.`,
+        `Use Report on a broadcast, post or comment to flag it for review. Block a creator to hide their content. Contact ${supportEmail} for appeals or safety concerns.`,
       ],
     ],
   },

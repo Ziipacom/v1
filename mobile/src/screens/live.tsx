@@ -15,6 +15,9 @@ import * as Crypto from "expo-crypto";
 import {
   CalendarClock,
   Bell,
+  Flag,
+  ShieldBan,
+  X,
   Clapperboard,
   Check,
   Plus,
@@ -66,6 +69,8 @@ export function LiveScreen({
   const [mine, setMine] = useState<LiveBroadcast[]>([]);
   const [publics, setPublics] = useState<PublicLiveBroadcast[]>([]);
   const [selected, setSelected] = useState<LiveBroadcast | null>(null);
+  const [safety, setSafety] = useState<{ id: string; action: "report" | "block" } | null>(null);
+  const [safetyMessage, setSafetyMessage] = useState("");
   const [watching, setWatching] = useState<PublicLiveBroadcast | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -437,6 +442,29 @@ export function LiveScreen({
       setTab(next);
     }
   }
+  async function moderate(stream: PublicLiveBroadcast, reason?: string) {
+    if (busyRef.current || !session || guest || watchingRef.current?.id !== stream.id) return;
+    const action = reason ? "report" : "block";
+    setMutation(action);
+    setSafetyMessage("");
+    try {
+      await api(`/api/live/public/${encodeURIComponent(stream.id)}/${action}`, reason ? { reason } : {});
+      if (!mounted.current) return;
+      setSafety(null);
+      if (!reason) {
+        setPublics(values => values.filter(value => value.id !== stream.id));
+        if (watchingRef.current?.id === stream.id) {
+          watchingRef.current = null;
+          setWatching(null);
+        }
+      }
+      setSafetyMessage(reason ? "Report sent to Ziipa." : "Broadcaster blocked.");
+    } catch {
+      if (mounted.current) setSafetyMessage(reason ? "Couldn’t send the report. Try again." : "Couldn’t block this broadcaster. Try again.");
+    } finally {
+      setMutation("");
+    }
+  }
   const canStart =
     !!selected &&
     ["prepared", "awaiting_media", "unknown"].includes(selected.status) &&
@@ -532,6 +560,7 @@ export function LiveScreen({
       {!!transport && <Text style={styles.small}>{transport}</Text>}
       {tab === "watch" ? (
         <>
+          {!!safetyMessage && <Text accessibilityLiveRegion="polite" style={styles.small}>{safetyMessage}</Text>}
           {watching && (
             <View style={[styles.panel, desktop && workspace.panel]}>
               <Text style={styles.heading}>{watching.title}</Text>
@@ -545,11 +574,33 @@ export function LiveScreen({
                   Checking playback…
                 </Text>
               )}
-              <Action
-                title="Close player"
-                secondary
-                onPress={() => setWatching(null)}
-              />
+              <View style={[styles.row, { flexWrap: "wrap", gap: 8 }]}>
+                <IconButton icon={X} label="Close player" onPress={() => {
+                  watchingRef.current = null;
+                  setWatching(null);
+                  setSafety(null);
+                  setSafetyMessage("");
+                }} />
+                {session && !guest && !mine.some(item => item.id === watching.id) && <>
+                  <IconButton icon={Flag} label="Report broadcast" disabled={!!busy}
+                    onPress={() => setSafety({ id: watching.id, action: "report" })} />
+                  <IconButton icon={ShieldBan} label="Block broadcaster" disabled={!!busy}
+                    onPress={() => setSafety({ id: watching.id, action: "block" })} />
+                </>}
+              </View>
+              {safety?.id === watching.id && <View style={{ gap: 8 }}>
+                {safety.action === "report" ? <>
+                  <Text style={styles.label}>Report broadcast</Text>
+                  {([["sexual_content", "Sexual content"], ["child_safety", "Child safety"],
+                    ["violence", "Violence"], ["harassment", "Harassment"], ["other", "Other"]] as const)
+                    .map(([reason, label]) => <Pressable key={reason} disabled={!!busy}
+                      accessibilityRole="button" accessibilityLabel={"Report " + label}
+                      onPress={() => void moderate(watching, reason)} style={{ minHeight: 44, justifyContent: "center" }}>
+                      <Text style={styles.body}>{label}</Text>
+                    </Pressable>)}
+                </> : <Action title="Block this broadcaster" danger disabled={!!busy} onPress={() => void moderate(watching)} />}
+                <Pill title="Cancel" onPress={() => setSafety(null)} />
+              </View>}
             </View>
           )}
           {publics.length === 0 ? (
@@ -573,6 +624,8 @@ export function LiveScreen({
                   icon={Radio}
                   disabled={!verifiedLive(value, clock)}
                   onPress={() => {
+                    setSafety(null);
+                    setSafetyMessage("");
                     setWatching(value);
                     watchingRef.current = value;
                     void refresh();
@@ -743,10 +796,15 @@ export function LiveScreen({
                       <Text
                         style={[styles.body, { flex: 1, color: color.text }]}
                       >
-                        I understand this broadcast is public. I have permission
-                        to share the people, music and media shown.
+                        This broadcast is public. I have permission to share the people, music and media shown
+                        and will keep it suitable for viewers aged 13 and up.
                       </Text>
                     </Pressable>
+                    {!attempted.current && <Pressable accessibilityRole="link"
+                      onPress={() => navigation.navigate("Legal", { kind: "community" })}
+                      style={{ minHeight: 44, justifyContent: "center" }}>
+                      <Text style={[styles.small, { textDecorationLine: "underline" }]}>Live rules</Text>
+                    </Pressable>}
                     <LiveTransmitter
                       key={selected.id}
                       ref={transmitter}
