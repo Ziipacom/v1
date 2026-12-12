@@ -293,9 +293,17 @@ def test_maximum_recording_import_fits_workflow_scratch_with_mocked_r2(recording
     monkeypatch.setattr(render, '_probe', REAL_PROBE)
     stored = []
     def store(**kwargs):
-        assert kwargs['ContentType'] == 'video/mp4' and len(kwargs['Body']) == recordings.MAX_BYTES
+        body = kwargs['Body']
+        assert kwargs['ContentType'] == 'video/mp4' and body.tell() == 0
+        digest = hashlib.sha256()
+        total = 0
+        while chunk := body.read(1024 * 1024):
+            total += len(chunk)
+            assert total <= recordings.MAX_BYTES
+            digest.update(chunk)
+        assert total == recordings.MAX_BYTES
         assert all(not value.is_file() or value.stat().st_size <= recordings.MAX_BYTES for value in Path(render.config.work_dir).rglob('*'))
-        stored.append((kwargs['Key'], hashlib.sha256(kwargs['Body']).hexdigest()))
+        stored.append((kwargs['Key'], digest.hexdigest()))
     fake_r2 = SimpleNamespace(bucket='fixture-private', delete=lambda owner_id, media_id: None)
     monkeypatch.setattr(imports, 'storage', lambda: fake_r2)
     monkeypatch.setattr(render, '_r2_client', lambda: SimpleNamespace(put_object=store))
