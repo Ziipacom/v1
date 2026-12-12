@@ -67,8 +67,10 @@ export default function PrivacyPage() {
         </p>
         <p>
           Hosting, storage, and email providers process the data needed to
-          deliver those services. Livepeer processes media when you start a
-          broadcast. When you enable AI title and description autofill, a small
+          deliver those services. FrameWorks delivers Ziipa Live broadcasts and
+          may use Livepeer to transcode video. Livepeer also handled earlier
+          broadcasts.
+          When you enable AI title and description autofill, a small
           photo or video preview is sent to the selected inference service.
           Public posts you send to other networks are also subject to those
           networks’ policies.

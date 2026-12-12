@@ -264,18 +264,23 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
     void restore();
   }, [restore]);
   useEffect(() => {
-    if (!portalMode || !session) return;
-    // A different browser tab may change the HttpOnly account cookie. The
-    // expected-user header also makes server-side writes fail closed during
-    // the interval before this visibility check runs.
+    if (!session) return;
+    const needsAgeConfirmation =
+      limitedStoreBeta && session.user.age_band === "unknown" &&
+      session.user.teen_restricted !== false;
+    if (!portalMode && !needsAgeConfirmation) return;
+
     let checking = false;
+    let cancelled = false;
     const check = () => {
-      if (checking || document.visibilityState !== "visible") return;
+      if (checking || (portalMode && document.visibilityState !== "visible")) return;
       checking = true;
       void api<User>("/api/me")
         .then((user) => {
           setSession((current) => {
             if (
+              cancelled ||
+              activeToken.current !== session.access_token ||
               current?.access_token !== session.access_token ||
               current.user.id !== user.id ||
               (current.user.age_band === user.age_band && current.user.teen_restricted === user.teen_restricted)
@@ -288,10 +293,28 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
           checking = false;
         });
     };
+    if (!portalMode) {
+      // Limited builds send age confirmation to the browser. Recheck the
+      // signed-in account when the user comes back to the app.
+      let foreground = AppState.currentState === "active";
+      const listener = AppState.addEventListener("change", (state) => {
+        const active = state === "active";
+        if (active && !foreground) check();
+        foreground = active;
+      });
+      return () => {
+        cancelled = true;
+        listener.remove();
+      };
+    }
+    // A different browser tab may change the HttpOnly account cookie. The
+    // expected-user header also makes server-side writes fail closed during
+    // the interval before this visibility check runs.
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
     const interval = setInterval(check, 60000);
     return () => {
+      cancelled = true;
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
       clearInterval(interval);

@@ -170,7 +170,7 @@ test("an old account's completion cannot apply artwork or clear a new account's 
 });
 
 /** Execute the actual provider with an in-memory account server and Activity events. */
-function providerUI() {
+function providerUI(limitedStoreBeta = false) {
   const code = ts.transpileModule(
     readFileSync(new URL("../src/provider.tsx", import.meta.url), "utf8"),
     {
@@ -195,6 +195,7 @@ function providerUI() {
     user: { id: 1, name: "Owner", age_band: "18+", teen_restricted: false },
   };
   const calls: { path: string; body?: unknown }[] = [];
+  let accountRead: (() => Promise<typeof session.user>) | null = null;
   let bootstrapRead: (() => Promise<any>) | null = null;
   let profileRead: (() => Promise<ProfileImages>) | null = null;
   let clearSessionWrite: (() => Promise<void>) | null = null;
@@ -290,7 +291,7 @@ function providerUI() {
         writeSession: async () => {},
         request: async (path: string, _token: string, body?: unknown) => {
           calls.push({ path, body });
-          if (path === "/api/me") return session.user;
+          if (path === "/api/me") return accountRead ? accountRead() : session.user;
           if (path === "/api/creator/bootstrap")
             return bootstrapRead ? bootstrapRead() : bootstrap();
           if (path === "/api/creator/profile")
@@ -308,6 +309,7 @@ function providerUI() {
     if (name === "./lib/config")
       return {
         demoEnabled: false,
+        limitedStoreBeta,
         portalMode: false,
         policyVersion: "fixture",
       };
@@ -353,6 +355,9 @@ function providerUI() {
     server(profile: ProfileImages) {
       serverProfile = profile;
     },
+    deferAccount(read: (() => Promise<typeof session.user>) | null) {
+      accountRead = read;
+    },
     deferBootstrap(read: (() => Promise<any>) | null) {
       bootstrapRead = read;
     },
@@ -377,6 +382,71 @@ async function restored(ui: ReturnType<typeof providerUI>) {
   ui.flush();
   return value;
 }
+
+test("a limited build rechecks the account on return from web age confirmation", async () => {
+  for (const ageBand of ["18+", "16-17"] as const) {
+    const ui = providerUI(true);
+    try {
+      const user = { ...ui.session.user, age_band: "unknown", teen_restricted: true };
+      ui.selectServerSession({ ...ui.session, user });
+      const studio = await restored(ui);
+      assert.equal(studio.session.user.age_band, "unknown");
+      const meReads = () => ui.calls.filter(({ path }) => path === "/api/me").length;
+      const readsBeforeReturn = meReads();
+
+      ui.activity("background");
+      ui.selectServerSession({
+        ...ui.session,
+        user: { ...user, age_band: ageBand, teen_restricted: ageBand !== "18+" },
+      });
+      assert.equal(meReads(), readsBeforeReturn);
+      ui.activity("active");
+      ui.activity("active");
+      await tick();
+
+      const updated = ui.render();
+      ui.flush();
+      assert.equal(meReads(), readsBeforeReturn + 1);
+      assert.equal(updated.session.user.age_band, ageBand);
+      assert.equal(updated.session.user.teen_restricted, ageBand !== "18+");
+      ui.activity("background");
+      ui.activity("active");
+      await tick();
+      assert.equal(meReads(), readsBeforeReturn + 1);
+    } finally {
+      ui.unmount();
+    }
+  }
+});
+
+test("an age read from a previous account cannot replace the current account", async () => {
+  const ui = providerUI(true);
+  try {
+    ui.selectServerSession({
+      ...ui.session,
+      user: { ...ui.session.user, age_band: "unknown", teen_restricted: true },
+    });
+    const studio = await restored(ui);
+    let finish!: (user: typeof ui.session.user) => void;
+    ui.deferAccount(() => new Promise((resolve) => { finish = resolve; }));
+    ui.activity("background");
+    ui.activity("active");
+    assert.ok(finish);
+
+    await studio.forgetSession();
+    ui.deferAccount(null);
+    const second = { id: 2, name: "Second", age_band: "16-17", teen_restricted: true };
+    ui.selectServerSession({ ...ui.session, access_token: "second-owner", user: second });
+    await ui.render().authenticate("second@example.test", "fixture-not-a-password");
+    ui.render();
+    ui.flush();
+    finish({ ...ui.session.user, age_band: "18+", teen_restricted: false });
+    await tick();
+    assert.deepEqual(ui.render().session.user, second);
+  } finally {
+    ui.unmount();
+  }
+});
 
 test("restored and authenticated provider leases forget cached stills before session storage finishes and never revive after relogin", async () => {
   const png =

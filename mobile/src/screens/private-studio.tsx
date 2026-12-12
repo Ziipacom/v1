@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Alert, Linking, ScrollView, Text, View } from "react-native";
 import { Film, LockKeyhole, MessageCircle, Plus, RefreshCw, Settings } from "lucide-react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { FeedbackToZiipa } from "../components/inbox";
@@ -27,8 +27,21 @@ export function PrivateStudioScreen({ navigation }: NativeStackScreenProps<RootS
       </View>
     </View>
     <Action icon={Plus} title="New creation" onPress={() => navigation.navigate("Composer")} />
-    {session?.user.age_band === "unknown" && !limitedStoreBeta &&
-      <Action secondary icon={LockKeyhole} title="Confirm your age" onPress={() => navigation.navigate("Settings")} />}
+    {session?.user.age_band === "unknown" &&
+      <Action
+        secondary
+        icon={LockKeyhole}
+        title="Confirm your age"
+        onPress={() => {
+          if (!limitedStoreBeta) {
+            navigation.navigate("Settings");
+            return;
+          }
+          void Linking.openURL("https://ziipa.com/portal").catch(() =>
+            Alert.alert("Couldn't open Ziipa", "Visit ziipa.com/portal to confirm your age."),
+          );
+        }}
+      />}
     <View style={styles.between}>
       <Text accessibilityRole="header" style={styles.heading}>Private creations</Text>
       <IconButton
