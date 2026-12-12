@@ -8,7 +8,7 @@ const exports = {};
 const source = readFileSync(new URL('../lib/registration-age.ts', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
 vm.runInNewContext(compiled.outputText, { exports, Date });
-const { checkBirthday, parseRegistrationRequirements } = exports;
+const { checkBirthday, parseRegistrationRequirements, shouldConfirmPortalAge } = exports;
 
 test('birthdays use exact dates and the server-advertised minimum age', () => {
   const today = new Date('2026-12-11T15:00:00Z');
@@ -26,5 +26,20 @@ test('registration does not fall back when the policy contract is unsupported', 
   assert.equal(parseRegistrationRequirements(verified).minimum_age, 13);
   for (const invalid of [null, {}, { ...verified, minimum_age: 0 }, { ...verified, contract: 'legacy' }]) {
     assert.throws(() => parseRegistrationRequirements(invalid), /temporarily unavailable/);
+  }
+});
+
+test('existing accounts confirm age only from the explicit portal flow', () => {
+  const unknown = { age_band: 'unknown', teen_restricted: true };
+  assert.equal(shouldConfirmPortalAge(null, unknown), false);
+  assert.equal(shouldConfirmPortalAge('register', unknown), false);
+  assert.equal(shouldConfirmPortalAge('confirm-age', unknown), true);
+  assert.equal(shouldConfirmPortalAge('confirm-age', null), false);
+  for (const member of [
+    { age_band: '13-15', teen_restricted: true },
+    { age_band: '18+', teen_restricted: false },
+    { age_band: 'unknown', teen_restricted: false },
+  ]) {
+    assert.equal(shouldConfirmPortalAge('confirm-age', member), false);
   }
 });

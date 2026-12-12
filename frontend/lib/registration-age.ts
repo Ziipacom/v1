@@ -4,6 +4,13 @@ export type RegistrationRequirements = {
   minimum_age: 13 | 18;
 };
 
+export function shouldConfirmPortalAge(
+  requestedMode: string | null,
+  member: { age_band?: string; teen_restricted?: boolean } | null,
+) {
+  return requestedMode === 'confirm-age' && member?.teen_restricted === true && member.age_band === 'unknown';
+}
+
 export function parseRegistrationRequirements(value: unknown): RegistrationRequirements {
   if (value && typeof value === 'object' && 'contract' in value && value.contract === 'eligibility-v2'
       && 'policy_version' in value && typeof value.policy_version === 'string'

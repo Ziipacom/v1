@@ -5,6 +5,7 @@ import ts from "typescript";
 import { createProfileImageSync } from "../src/lib/profile-sync.ts";
 import { createGalleryStillCache } from "../src/lib/gallery-still-cache.ts";
 import { recoverLegacyCreationDrafts } from "../src/lib/editor-source.ts";
+import { requiresPrivateWorkspace } from "../src/lib/age-eligibility.ts";
 import type { ProfileImages } from "../src/lib/types.ts";
 
 const images = (id: string): ProfileImages => ({
@@ -212,8 +213,8 @@ function providerUI(limitedStoreBeta = false) {
   });
   class ApiError extends Error {
     status: number;
-    constructor(status: number) {
-      super("API error");
+    constructor(status: number, message = "API error") {
+      super(message);
       this.status = status;
     }
   }
@@ -292,6 +293,9 @@ function providerUI(limitedStoreBeta = false) {
         request: async (path: string, _token: string, body?: unknown) => {
           calls.push({ path, body });
           if (path === "/api/me") return accountRead ? accountRead() : session.user;
+          if (path === "/api/os/fixture-denied")
+            throw new ApiError(403, "This feature is unavailable for this account. You can still use private Studio and account tools.");
+          if (path === "/api/os/fixture-unrelated") throw new ApiError(403);
           if (path === "/api/creator/bootstrap")
             return bootstrapRead ? bootstrapRead() : bootstrap();
           if (path === "/api/creator/profile")
@@ -314,6 +318,7 @@ function providerUI(limitedStoreBeta = false) {
         policyVersion: "fixture",
       };
     if (name === "./lib/local-media") return { clearDraftMedia() {} };
+    if (name === "./lib/age-eligibility") return { requiresPrivateWorkspace };
     if (name === "./lib/types") return { emptyPreferences: { saved: [] } };
     if (name === "./lib/demo.json") return { default: { items: [] } };
     if (name === "./lib/wallet-connector")
@@ -443,6 +448,69 @@ test("an age read from a previous account cannot replace the current account", a
     finish({ ...ui.session.user, age_band: "18+", teen_restricted: false });
     await tick();
     assert.deepEqual(ui.render().session.user, second);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("the adult workspace opens only after the feed has replaced the private bootstrap", async () => {
+  const ui = providerUI(true);
+  try {
+    ui.selectServerSession({
+      ...ui.session,
+      user: { ...ui.session.user, age_band: "unknown", teen_restricted: true },
+    });
+    await restored(ui);
+    let finish!: (data: unknown) => void;
+    ui.deferBootstrap(() => new Promise((resolve) => { finish = resolve; }));
+    ui.selectServerSession({
+      ...ui.session,
+      user: { ...ui.session.user, age_band: "18+", teen_restricted: false },
+    });
+    ui.activity("background");
+    ui.activity("active");
+    await tick();
+    assert.ok(finish);
+    assert.equal(ui.render().session.user.age_band, "unknown");
+
+    const published = { id: "published-post", category: "video" };
+    finish({ ...ui.bootstrap(), items: [published] });
+    await tick();
+    const workspace = ui.render();
+    assert.equal(workspace.session.user.age_band, "18+");
+    assert.deepEqual(workspace.data.items, [published]);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("parallel private-Studio denials recheck age once before clearing stale public data", async () => {
+  const ui = providerUI();
+  try {
+    const published = { id: "recent-public-item", category: "video" };
+    ui.deferBootstrap(async () => ({ ...ui.bootstrap(), items: [published] }));
+    const studio = await restored(ui);
+    const meReads = () => ui.calls.filter(({ path }) => path === "/api/me").length;
+    const baseline = meReads();
+    await assert.rejects(studio.api("/api/os/fixture-unrelated"), /API error/);
+    assert.equal(meReads(), baseline);
+
+    let finish!: (user: typeof ui.session.user) => void;
+    ui.deferAccount(() => new Promise((resolve) => { finish = resolve; }));
+    await Promise.allSettled(Array.from({ length: 9 }, () => studio.api("/api/os/fixture-denied")));
+    assert.equal(meReads(), baseline + 1);
+    assert.equal(ui.render().session.user.age_band, "18+");
+    assert.deepEqual(ui.render().data.items, [published]);
+
+    ui.deferBootstrap(null);
+    finish({ ...ui.session.user, age_band: "unknown", teen_restricted: true });
+    await tick();
+    const restricted = ui.render();
+    assert.equal(requiresPrivateWorkspace(restricted.session.user), true);
+    assert.deepEqual(restricted.data.items, []);
+    ui.flush();
+    await tick();
+    assert.deepEqual(ui.render().data.items, []);
   } finally {
     ui.unmount();
   }
@@ -784,7 +852,7 @@ test("confirming an unknown age refreshes permissions for only the current signe
       accepted_policies: true,
       policy_version: "2026-12-11",
     });
-    assert.deepEqual(ui.calls.slice(-2).map(({path}) => path), ["/api/auth/confirm-age", "/api/me"]);
+    assert.deepEqual(ui.calls.slice(-3).map(({path}) => path), ["/api/auth/confirm-age", "/api/me", "/api/creator/bootstrap"]);
     assert.equal(ui.render().session.user.age_band, "18+");
     assert.equal(ui.render().session.user.teen_restricted, false);
   } finally {

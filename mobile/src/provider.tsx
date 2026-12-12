@@ -15,7 +15,11 @@ import {
   writeSession,
 } from "./lib/api";
 import { demoEnabled, limitedStoreBeta, portalMode } from "./lib/config";
-import type { AgeDeclaration } from "./lib/age-eligibility";
+import {
+  canEditPrivateCreation,
+  requiresPrivateWorkspace,
+  type AgeDeclaration,
+} from "./lib/age-eligibility";
 import { clearDraftMedia } from "./lib/local-media";
 import {
   webGalleryStillCache,
@@ -49,6 +53,8 @@ const empty: Bootstrap = {
   connections: [],
   distributions: [],
 };
+const privateWorkspaceDenial =
+  "This feature is unavailable for this account. You can still use private Studio and account tools.";
 function withoutNft<T extends { category: string }>(rows: T[]): T[] {
   return rows.some((row) => row.category === "nft")
     ? rows.filter((row) => row.category !== "nft")
@@ -165,6 +171,9 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
   const dataRef = useRef(data);
   const refreshEpoch = useRef(0);
   const activeToken = useRef<string | null>(null);
+  const eligibilityRead = useRef<{ token: string; request: Promise<User> } | null>(null);
+  const lastAgeDenial = useRef<{ token: string; at: number } | null>(null);
+  const privateBootstrap = useRef<{ token: string; pending: boolean } | null>(null);
   const profileOwnerToken = useRef<string | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const putData = useCallback((value: Bootstrap) => {
@@ -198,6 +207,9 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
     clearDraftMedia();
     void disconnectWallet().catch(() => {});
     activeToken.current = null;
+    eligibilityRead.current = null;
+    lastAgeDenial.current = null;
+    privateBootstrap.current = null;
     profileOwnerToken.current = null;
     profileSync.current?.invalidate();
     queue.current = Promise.resolve();
@@ -211,6 +223,34 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
       setError("");
     }
   }, [putData]);
+  const readEligibility = useCallback((token: string) => {
+    if (eligibilityRead.current?.token === token) return eligibilityRead.current.request;
+    const pending = request<User>("/api/me", token).finally(() => {
+      if (eligibilityRead.current?.request === pending) eligibilityRead.current = null;
+    });
+    eligibilityRead.current = { token, request: pending };
+    return pending;
+  }, []);
+  const applyPrivateEligibility = useCallback((owner: Session, user: User) => {
+    const token = owner.access_token;
+    if (
+      activeToken.current !== token || user.id !== owner.user.id ||
+      user.teen_restricted !== true || privateBootstrap.current?.token === token
+    ) return;
+    privateBootstrap.current = { token, pending: true };
+    ++refreshEpoch.current;
+    setRefreshing(false);
+    webGalleryStillCache.clear();
+    setStillCacheLease(webGalleryStillCache.activate(JSON.stringify([user.id, token])));
+    putData({
+      ...empty,
+      profile: dataRef.current.profile,
+      drafts: dataRef.current.drafts.filter((item) => canEditPrivateCreation(item, user.id)),
+    });
+    setSession((current) => current?.access_token === token && current.user.id === user.id
+      ? { ...current, user }
+      : current);
+  }, [putData]);
   const api = useCallback(
     async <T,>(path: string, body?: unknown): Promise<T> => {
       if (!session || activeToken.current !== session.access_token)
@@ -221,16 +261,26 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
           throw new Error("Session changed. Please try again.");
         return result;
       } catch (e) {
-        if (
-          e instanceof ApiError &&
-          e.status === 401 &&
-          activeToken.current === session.access_token
-        )
-          await forgetSession();
+        if (e instanceof ApiError && activeToken.current === session.access_token) {
+          if (e.status === 401) await forgetSession();
+          else if (
+            e.status === 403 && e.message === privateWorkspaceDenial &&
+            !requiresPrivateWorkspace(session.user) && privateBootstrap.current?.token !== session.access_token
+          ) {
+            const previous = lastAgeDenial.current;
+            const now = Date.now();
+            if (previous?.token !== session.access_token || now - previous.at >= 10000) {
+              lastAgeDenial.current = { token: session.access_token, at: now };
+              void readEligibility(session.access_token)
+                .then((user) => applyPrivateEligibility(session, user))
+                .catch(() => {});
+            }
+          }
+        }
         throw e;
       }
     },
-    [session, forgetSession],
+    [session, forgetSession, readEligibility, applyPrivateEligibility],
   );
   const restore = useCallback(async () => {
     setLoading(true);
@@ -263,63 +313,6 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
   useEffect(() => {
     void restore();
   }, [restore]);
-  useEffect(() => {
-    if (!session) return;
-    const needsAgeConfirmation =
-      limitedStoreBeta && session.user.age_band === "unknown" &&
-      session.user.teen_restricted !== false;
-    if (!portalMode && !needsAgeConfirmation) return;
-
-    let checking = false;
-    let cancelled = false;
-    const check = () => {
-      if (checking || (portalMode && document.visibilityState !== "visible")) return;
-      checking = true;
-      void api<User>("/api/me")
-        .then((user) => {
-          setSession((current) => {
-            if (
-              cancelled ||
-              activeToken.current !== session.access_token ||
-              current?.access_token !== session.access_token ||
-              current.user.id !== user.id ||
-              (current.user.age_band === user.age_band && current.user.teen_restricted === user.teen_restricted)
-            ) return current;
-            return { ...current, user };
-          });
-        })
-        .catch(() => {})
-        .finally(() => {
-          checking = false;
-        });
-    };
-    if (!portalMode) {
-      // Limited builds send age confirmation to the browser. Recheck the
-      // signed-in account when the user comes back to the app.
-      let foreground = AppState.currentState === "active";
-      const listener = AppState.addEventListener("change", (state) => {
-        const active = state === "active";
-        if (active && !foreground) check();
-        foreground = active;
-      });
-      return () => {
-        cancelled = true;
-        listener.remove();
-      };
-    }
-    // A different browser tab may change the HttpOnly account cookie. The
-    // expected-user header also makes server-side writes fail closed during
-    // the interval before this visibility check runs.
-    window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
-    const interval = setInterval(check, 60000);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
-      clearInterval(interval);
-    };
-  }, [session, api]);
   const refresh = useCallback(
     async (options?: { throwOnError?: boolean }) => {
       if (!session) return;
@@ -359,6 +352,91 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
     },
     [session, api, putData],
   );
+  const applyAgeReceipt = useCallback(
+    async (user: User, cancelled?: () => boolean) => {
+      if (
+        !session || session.user.id !== user.id ||
+        activeToken.current !== session.access_token || cancelled?.() ||
+        (session.user.age_band === user.age_band && session.user.teen_restricted === user.teen_restricted)
+      ) return;
+      const wasPrivate = requiresPrivateWorkspace(session.user);
+      if (!wasPrivate && user.teen_restricted === true) {
+        applyPrivateEligibility(session, user);
+        return;
+      }
+      if (wasPrivate && !requiresPrivateWorkspace(user)) {
+        // A private bootstrap contains no feed. Load the authorized adult
+        // workspace before the navigation tree switches to Discover.
+        await refresh({ throwOnError: true });
+        if (cancelled?.() || activeToken.current !== session.access_token) return;
+        privateBootstrap.current = null;
+      }
+      setSession((current) => {
+        if (
+          cancelled?.() || activeToken.current !== session.access_token ||
+          current?.access_token !== session.access_token || current.user.id !== user.id
+        ) return current;
+        return { ...current, user };
+      });
+    },
+    [session, refresh, applyPrivateEligibility],
+  );
+  useEffect(() => {
+    const pending = privateBootstrap.current;
+    if (!session || !pending?.pending || pending.token !== session.access_token ||
+        !requiresPrivateWorkspace(session.user)) return;
+    pending.pending = false;
+    void refresh();
+  }, [session, refresh]);
+  useEffect(() => {
+    if (!session) return;
+    const needsAgeConfirmation =
+      limitedStoreBeta && session.user.age_band === "unknown" &&
+      session.user.teen_restricted !== false;
+    if (!portalMode && !needsAgeConfirmation) return;
+
+    let checking = false;
+    let cancelled = false;
+    const check = () => {
+      if (checking || (portalMode && document.visibilityState !== "visible")) return;
+      checking = true;
+      void readEligibility(session.access_token)
+        .then((user) => applyAgeReceipt(user, () => cancelled))
+        .catch(async (error) => {
+          if (!cancelled && activeToken.current === session.access_token &&
+              error instanceof ApiError && error.status === 401) await forgetSession().catch(() => {});
+        })
+        .finally(() => {
+          checking = false;
+        });
+    };
+    if (!portalMode) {
+      // Limited builds send age confirmation to the browser. Recheck the
+      // signed-in account when the user comes back to the app.
+      let foreground = AppState.currentState === "active";
+      const listener = AppState.addEventListener("change", (state) => {
+        const active = state === "active";
+        if (active && !foreground) check();
+        foreground = active;
+      });
+      return () => {
+        cancelled = true;
+        listener.remove();
+      };
+    }
+    // A different browser tab may change the HttpOnly account cookie. The
+    // expected-user header also makes server-side writes fail closed during
+    // the interval before this visibility check runs.
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    const interval = setInterval(check, 60000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+      clearInterval(interval);
+    };
+  }, [session, readEligibility, applyAgeReceipt, forgetSession]);
   const recordProfileImages = useCallback(
     (profile: ProfileImages, ownerToken: string) => {
       if (!session || guest || session.access_token !== ownerToken) return;
@@ -497,7 +575,7 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
         "/api/creator/bootstrap",
         result.access_token,
       );
-      if (activeToken.current === result.access_token) {
+      if (activeToken.current === result.access_token && privateBootstrap.current?.token !== result.access_token) {
         const profileIsCurrent =
           profileSync.current!.acceptBootstrap(
             profileRead,
@@ -511,7 +589,7 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
         );
       }
     } catch (e) {
-      if (activeToken.current === result.access_token) {
+      if (activeToken.current === result.access_token && privateBootstrap.current?.token !== result.access_token) {
         putData(
           !profileSync.current!.hasNewerThan(profileRead) ||
             profileOwnerToken.current !== result.access_token
@@ -525,12 +603,20 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
   async function confirmAge(declaration: AgeDeclaration) {
     if (!session || session.user.age_band !== "unknown" || limitedStoreBeta)
       throw new Error("Age confirmation is unavailable for this account.");
-    const ownerToken = session.access_token;
-    await api("/api/auth/confirm-age", declaration);
+    let conflict: ApiError | undefined;
+    try {
+      await api("/api/auth/confirm-age", declaration);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409) throw error;
+      // A previous confirmation can succeed before a subsequent bootstrap
+      // request fails. Reconcile that saved receipt without asking again.
+      conflict = error;
+    }
     const user = await api<User>("/api/me");
-    if (user.id !== session.user.id || activeToken.current !== ownerToken)
+    if (user.id !== session.user.id || activeToken.current !== session.access_token)
       throw new Error("Session changed. Please try again.");
-    setSession((current) => current?.access_token === ownerToken ? { ...current, user } : current);
+    if (conflict && (!user.age_band || user.age_band === "unknown")) throw conflict;
+    await applyAgeReceipt(user);
   }
   async function logout() {
     if (session) await api("/api/mobile/auth/logout", {});

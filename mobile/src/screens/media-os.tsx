@@ -457,7 +457,7 @@ export function MediaOSScreen({
   navigation,
   route,
 }: NativeStackScreenProps<RootStack, "MediaOS">) {
-  const { session, forgetSession } = useZiipa();
+  const { session, forgetSession, api: workspaceRead } = useZiipa();
   const { desktop } = useDesktopLayout();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
@@ -560,6 +560,7 @@ export function MediaOSScreen({
         path.includes("..")
       )
         throw new Error("Invalid workspace request.");
+      if (method === "GET") return workspaceRead<T>(path);
       assertInternalBetaRequest(limitedStoreBeta, path, method);
       const controller = new AbortController();
       requests.current.add(controller);
@@ -602,7 +603,7 @@ export function MediaOSScreen({
         requests.current.delete(controller);
       }
     },
-    [session?.access_token, forgetSession],
+    [session?.access_token, forgetSession, workspaceRead],
   );
   const load = useCallback(
     async (targetTab: WorkspaceTab = tab) => {
@@ -656,19 +657,14 @@ export function MediaOSScreen({
       }
       if (owner.current !== token || generation.current !== current) return;
       const update: Partial<Workspace> = {};
-      const failures: string[] = [];
+      const failures = new Set<string>();
       results.forEach((result, index) => {
         const key = entries[index][0];
         if (result.status === "rejected") {
-          const source = entries[index][1]
-            .replace("/api/os/", "")
-            .split("/")
-            .map(readableStatus)
-            .join(" · ");
-          failures.push(
-            result.reason instanceof Error
-              ? `${source}: ${result.reason instanceof ApiError ? result.reason.message : "Could not reach this workspace tool. Check your connection and refresh."}`
-              : `${source}: Could not load this workspace tool.`,
+          failures.add(
+            result.reason instanceof ApiError
+              ? result.reason.message
+              : "Some workspace items couldn’t load. Try refreshing.",
           );
           return;
         }
@@ -689,7 +685,7 @@ export function MediaOSScreen({
         else (update as Record<string, unknown>)[key] = listOf(value, key);
       });
       setWorkspace((previous) => ({ ...previous, ...update }));
-      setError([...new Set(failures)].join("\n"));
+      setError([...failures].join("\n"));
       setLoading(false);
     },
     [api, session?.access_token, tab],

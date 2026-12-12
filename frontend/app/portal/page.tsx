@@ -4,7 +4,7 @@ import { ArrowUpRight, ArrowLeft, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
-import { checkBirthday, parseRegistrationRequirements, type RegistrationRequirements } from '@/lib/registration-age';
+import { checkBirthday, parseRegistrationRequirements, shouldConfirmPortalAge, type RegistrationRequirements } from '@/lib/registration-age';
 import { BrandLogo } from '@/components/brand-logo';
 import { PortalStudio } from '@/components/creator/portal-studio';
 import Link from 'next/link';
@@ -29,22 +29,25 @@ export default function Portal() {
   const [email, setEmail] = useState('');
   const [needsVerification, setNeedsVerification] = useState(false);
   const [framed, setFramed] = useState<boolean | null>(null);
+  const [requestedMode, setRequestedMode] = useState<string | null>(null);
   const [requirements, setRequirements] = useState<RegistrationRequirements | null>(null);
   const [requirementsUnavailable, setRequirementsUnavailable] = useState(false);
   const [requirementsAttempt, setRequirementsAttempt] = useState(0);
   const [birthday, setBirthday] = useState<string | null>(null);
-  const confirmingAge = Boolean(member?.teen_restricted && member.age_band === 'unknown');
+  const confirmingAge = shouldConfirmPortalAge(requestedMode, member);
   const registering = !member && mode === 'register';
   const needsAgeCheck = registering || confirmingAge;
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
+    const requestedMode = query.get('mode');
     setFramed(query.get('layout') === 'frame');
-    if (query.get('mode') === 'register') setMode('register');
+    setRequestedMode(requestedMode);
+    if (requestedMode === 'register') setMode('register');
   }, []);
   useEffect(() => {
     if (!member || confirmingAge || framed !== false) return;
     const next = new URLSearchParams(window.location.search).get('next');
-    const view = member.teen_restricted ? ''
+    const view = member.teen_restricted !== false ? ''
       : next === 'services' ? '?view=store&tab=services'
       : next === 'admin' || next === 'publishing' ? `?view=${next}` : '';
     window.location.replace(`/studio/index.html${view}`);
@@ -206,6 +209,7 @@ export default function Portal() {
             {error && <p className="form-error" role="alert">{error}</p>}
           </form>}
           {confirmingAge ? <div className="auth-switch">
+            <Link href={framed ? '/portal?layout=frame' : '/studio/index.html'} replace>Continue to private Studio</Link>{' '}
             <Button variant="link" disabled={busy} onClick={() => void logout()}>Sign out</Button>{' '}
             <Link href="/account-deletion">Account deletion</Link>
           </div> : <div className="auth-switch">

@@ -549,13 +549,21 @@ function ScopedSettingsScreen({
             >
               <Text style={styles.heading}>{session.user.name}</Text>
               <Text style={styles.small}>{session.user.email}</Text>
-              {privateWorkspace && session.user.age_band === "unknown" && !limitedStoreBeta &&
+              {privateWorkspace && session.user.age_band === "unknown" &&
                 (ageSetupOpen ? <AgeOnboarding
                   actionTitle="Confirm your age"
                   busy={busy}
                   onContinue={confirmAccountAge}
                   onPolicy={(kind) => navigation.navigate("Legal", { kind })}
-                /> : <SettingsLink icon={ShieldCheck} label="Confirm your age" onPress={() => setAgeSetupOpen(true)} />)}
+                /> : <SettingsLink icon={ShieldCheck} label="Confirm your age" onPress={() => {
+                  if (!limitedStoreBeta) {
+                    setAgeSetupOpen(true);
+                    return;
+                  }
+                  void Linking.openURL("https://ziipa.com/portal?mode=confirm-age").catch(() =>
+                    Alert.alert("Couldn't open Ziipa", "Try again from account settings."),
+                  );
+                }} />)}
               {!privateWorkspace && <>
               <SettingsLink
                 icon={UserRound}
