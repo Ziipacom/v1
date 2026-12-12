@@ -168,6 +168,25 @@ def test_launch_health_requires_real_worker_heartbeat_beyond_default_health(envi
     assert facts['renderer_can_remix'] is ((renderer or {}).get('can_remix') is True)
 
 
+@pytest.mark.parametrize('overrides,expected', [
+    ({}, True),
+    ({'configured': False}, False),
+    ({'recording_supported': None}, False),
+    ({'twitch_simulcast': True}, False),
+    ({'external_encoder_supported': True}, False),
+    ({'native_ingest': 'rtmp'}, False),
+    ({'provider': 'unrecognized'}, False),
+])
+def test_launch_live_accepts_the_bounded_frameworks_provider(overrides, expected):
+    value = {'provider': 'frameworks', 'configured': True, 'native_ingest': 'whip',
+             'browser_ingest': 'whip', 'twitch_simulcast': False,
+             'recording_supported': False, 'external_encoder_supported': False}
+    passed, detail, facts = json_check('live', value | overrides)
+    assert passed is expected
+    assert 'unverified' in detail
+    assert facts['twitch_relay_implemented'] is (overrides.get('twitch_simulcast') is True)
+
+
 def policy_html(kind, extra='', heading=None):
     title = checks.POLICY_HEADINGS[kind] if heading is None else heading
     text = ('Niche Labs LLC contact ziipaziipa@gmail.com. Current password. Type DELETE to confirm. '

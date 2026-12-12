@@ -1,6 +1,43 @@
 # Live streaming and recordings — November 23, 2026
 
-The signed-in production API currently reports Livepeer broadcasting configured,
+## Ziipa-only FrameWorks Free release gate
+
+The FrameWorks route defaults off. Apply migration `20261212_0027` before
+using it. Configure the dedicated Free tenant's developer token, tenant ID,
+official cluster ID, ingest host and playback host with the
+`ZIIPA_FRAMEWORKS_LIVE_*` environment settings. The token stays on the API.
+Keep the tenant on Free with payment collection, prepaid activation and
+automatic top-up off. Verify the scoped token on this exact tenant and
+retain access to it for cleanup if the availability switch goes off.
+
+Use the isolated synthetic probe before setting `ZIIPA_FRAMEWORKS_LIVE_ENABLED=1`.
+Then have the owner confirm a short Ziipa-only broadcast from the exact web
+and native release. Check HLS video and sound on a second device, close the
+broadcast, and verify the provider no longer recognizes its stream. Test
+the production region and cellular connection. This release supports WHIP
+capture and public HLS with recording off. Recordings, external encoders and
+social destinations need their own provider and device acceptance.
+
+Broadcasting requires adult eligibility and a public, discoverable account.
+Before confirming a privacy restriction, suspension, teen age attestation
+or deletion, Ziipa checks provider cleanup and that a previously exposed
+HLS manifest rejects access. During the hosted acceptance test, verify that
+an existing viewer stops receiving new media and a second viewer cannot
+open the old manifest after the change. Retain the cleanup credentials
+when turning off availability.
+
+Keep retired Livepeer bindings for historical receipts. Do not reuse their
+stream IDs, webhook events or destinations for FrameWorks. The Free host
+can refuse ingest or playback under load. Review the published concurrent
+and monthly limits before enabling public access at greater scale.
+
+[FrameWorks streams](https://logbook.frameworks.network/builders/api-schema/streams/) ·
+[WHIP publishing](https://logbook.frameworks.network/builders/ingest/) ·
+[FrameWorks Free plan](https://logbook.frameworks.network/builders/billing/)
+
+## Legacy Livepeer context
+
+On November 23 the signed-in production API reported Livepeer broadcasting configured,
 recording imports disabled, the recording webhook configured, and the recording
 worker unavailable. These were read from `/api/live/config` and
 `/api/live/recordings/config`; no broadcast, recording or provider write was made.

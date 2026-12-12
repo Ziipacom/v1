@@ -108,6 +108,32 @@ test("public playback cannot target arbitrary, credential-bearing or local sourc
     assert.equal(checkedLivePlayback(url), null);
 });
 
+test("FrameWorks routes are separately validated for WHIP and public playback", () => {
+  const key = "private-provider-key123";
+  const endpoint = `https://edge-ingest.frameworks.network/webrtc/${key}`;
+  const receipt = {
+    stream_id: "broadcast-one",
+    provider: "frameworks" as const,
+    whip_url: endpoint,
+    stream_key: key,
+    rtmp_server: null,
+    detail: "Private encoder credentials.",
+  };
+  assert.equal(checkedIngest(receipt, "broadcast-one"), receipt);
+  assert.throws(() => checkedWhipUrl(endpoint));
+  for (const url of [
+    endpoint + "?redirect=elsewhere",
+    endpoint.replace(".network", ".network.evil.test"),
+    endpoint.replace("https:", "http:"),
+    endpoint.replace("/webrtc/", "/somewhere/webrtc/"),
+  ]) {
+    assert.throws(() => checkedWhipUrl(url, "frameworks"));
+  }
+  const playback = "https://edge.frameworks.network/live/index.m3u8";
+  assert.equal(checkedLivePlayback(playback), playback);
+  assert.equal(checkedLivePlayback(playback + "?jwt=private"), null);
+});
+
 test("SDP answer is size-bounded, typed, and never returns provider error text", async () => {
   const valid = "v=0\r\ns=Livepeer\r\n";
   assert.equal(

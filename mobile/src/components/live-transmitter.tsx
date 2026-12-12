@@ -69,7 +69,15 @@ export const LiveTransmitter = forwardRef<
   LiveTransmitterHandle,
   LiveTransmitterProps
 >(function LiveTransmitter(
-  { enabled, canStart, busy, onStart, onStop, onTransport },
+  {
+    enabled,
+    canStart,
+    busy,
+    externalEncoderSupported = true,
+    onStart,
+    onStop,
+    onTransport,
+  },
   ref,
 ) {
   const session = useRef(new NativeLiveSession<MediaStream>()).current;
@@ -221,7 +229,7 @@ export const LiveTransmitter = forwardRef<
     try {
       const ingest = await onStart();
       if (!mounted.current || current !== session.generation) return;
-      const endpoint = checkedWhipUrl(ingest.whip_url);
+      const endpoint = checkedWhipUrl(ingest.whip_url, ingest.provider);
       const abort = new AbortController();
       session.abort = abort;
       timeout.current = setTimeout(() => {
@@ -232,23 +240,22 @@ export const LiveTransmitter = forwardRef<
           );
         }
       }, 25000);
-      // Named Expo fetch supports bounded streamed SDP on both native platforms.
-      // No Ziipa auth header, cookie, or Livepeer API key goes to this endpoint.
-      const edge = await discoverNativeWhipEdge(
-        endpoint,
-        abort.signal,
-        nativeFetch,
-      );
+      const direct = ingest.provider === "frameworks";
+      const edge = direct
+        ? new URL(endpoint)
+        : await discoverNativeWhipEdge(endpoint, abort.signal, nativeFetch);
       if (current !== session.generation) return;
       const connection = new rtc.RTCPeerConnection({
-        iceServers: [
-          { urls: "stun:" + edge.hostname },
-          {
-            urls: "turn:" + edge.hostname,
-            username: "livepeer",
-            credential: "livepeer",
-          },
-        ],
+        iceServers: direct
+          ? []
+          : [
+              { urls: "stun:" + edge.hostname },
+              {
+                urls: "turn:" + edge.hostname,
+                username: "livepeer",
+                credential: "livepeer",
+              },
+            ],
       });
       session.peer = connection;
       connection.onconnectionstatechange = () => {
@@ -258,7 +265,7 @@ export const LiveTransmitter = forwardRef<
           setPending(false);
           setSending(true);
           noticeRef.current(
-            "Native camera transport connected. Waiting for Livepeer to verify that the broadcast is live.",
+            "Camera connected. Waiting for live playback.",
           );
         } else if (
           ["failed", "disconnected"].includes(connection.connectionState)
@@ -341,17 +348,26 @@ export const LiveTransmitter = forwardRef<
     }
   }
   async function connectEncoder() {
-    if (!enabled || !canStart || busy || pending || attempt.current) return;
+    if (
+      !externalEncoderSupported ||
+      !enabled ||
+      !canStart ||
+      busy ||
+      pending ||
+      attempt.current
+    )
+      return;
     const current = session.generation;
     setPending(true);
     setError("");
     attempt.current = true;
     try {
       const value = await onStart();
+      if (!value.rtmp_server) throw new Error("External encoder unavailable.");
       if (mounted.current && current === session.generation) {
         setCredentials(value);
         onTransport(
-          "Connect your external encoder. Ziipa only marks the broadcast live after Livepeer verifies incoming media.",
+          "Connect your external encoder. Live status updates when the provider confirms playback.",
         );
       }
     } catch {
@@ -375,6 +391,7 @@ export const LiveTransmitter = forwardRef<
 
   return (
     <View style={[styles.panel, { padding: 12 }]}>
+      {externalEncoderSupported && (
       <View style={{ flexDirection: "row", gap: 8 }}>
         <View style={{ flex: 1 }}>
           <Action
@@ -403,7 +420,8 @@ export const LiveTransmitter = forwardRef<
           />
         </View>
       </View>
-      {mode === "camera" ? (
+      )}
+      {mode === "camera" || !externalEncoderSupported ? (
         <>
           <View
             style={{
@@ -517,7 +535,7 @@ export const LiveTransmitter = forwardRef<
             camera is off in this mode. Keep this screen open while
             broadcasting.
           </Text>
-          {!credentials ? (
+          {!credentials?.rtmp_server ? (
             <Action
               title="Enable public ingest & get encoder settings"
               icon={Radio}
@@ -535,7 +553,9 @@ export const LiveTransmitter = forwardRef<
                 title="Copy server"
                 icon={Copy}
                 secondary
-                onPress={() => void copy(credentials.rtmp_server)}
+                onPress={() => {
+                  if (credentials.rtmp_server) void copy(credentials.rtmp_server);
+                }}
               />
               <Text style={styles.label}>Private stream key</Text>
               <Text selectable={revealed} style={styles.body}>

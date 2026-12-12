@@ -217,14 +217,24 @@ def validate(kind, status, content_type, body):
         ok = valid_shape and value.get("testnet_only") is False and mainnets > 0
         return ok, "Web3 network and contract configuration checked; testnet-only is not mainnet mint capability; mint execution unverified", facts
     if kind == "live":
+        provider = value.get("provider")
         facts = {
             "configured": value.get("configured") is True,
             "native_whip": value.get("native_ingest") == "whip",
             "browser_whip": value.get("browser_ingest") == "whip",
             "twitch_relay_implemented": value.get("twitch_simulcast") is True,
+            "recording_supported": value.get("recording_supported") is True,
+            "external_encoder_supported": value.get("external_encoder_supported") is True,
+            "provider": provider if provider in ("livepeer", "frameworks") else "unknown",
         }
-        ok = all(facts.values()) and value.get("provider") == "livepeer"
-        return ok, "Live configuration checked; no broadcast or Twitch authorization tested", facts
+        transport_ready = facts["configured"] and facts["native_whip"] and facts["browser_whip"]
+        legacy_ready = provider == "livepeer" and facts["twitch_relay_implemented"]
+        frameworks_ready = provider == "frameworks" and all(
+            value.get(field) is False
+            for field in ("twitch_simulcast", "recording_supported", "external_encoder_supported")
+        )
+        return (transport_ready and (legacy_ready or frameworks_ready),
+                "Live gateway configuration checked. Actual ingest and playback remain unverified", facts)
     if kind == "metadata":
         ok = (value.get("client_id") == WEBSITE + METADATA_PATH
               and value.get("client_uri") == WEBSITE

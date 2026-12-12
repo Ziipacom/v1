@@ -9,9 +9,11 @@ export type LiveStatus =
   | "ended";
 export type LiveConfig = {
   configured: boolean;
-  provider: "livepeer";
+  provider: "livepeer" | "frameworks";
   browser_ingest: "whip";
   native_ingest: "whip" | "external_encoder";
+  recording_supported?: boolean;
+  external_encoder_supported?: boolean;
   poll_interval_seconds: number;
   detail: string;
 };
@@ -20,7 +22,7 @@ export type LiveBroadcast = {
   request_id: string;
   title: string;
   description: string;
-  provider: "livepeer";
+  provider: LiveConfig["provider"];
   status: LiveStatus;
   live: boolean;
   record: boolean;
@@ -32,8 +34,9 @@ export type LiveBroadcast = {
 };
 export type LiveIngest = {
   stream_id: string;
+  provider?: LiveConfig["provider"];
   whip_url: string;
-  rtmp_server: string;
+  rtmp_server: string | null;
   stream_key: string;
   detail: string;
 };
@@ -46,6 +49,7 @@ export type LiveTransmitterProps = {
   enabled: boolean;
   canStart: boolean;
   busy: boolean;
+  externalEncoderSupported?: boolean;
   onStart: () => Promise<LiveIngest>;
   onStop: () => Promise<void>;
   onTransport: (message: string) => void;
@@ -69,7 +73,7 @@ export function liveStatusLabel(
   value: Pick<LiveBroadcast, "live" | "status" | "checked_at">,
   now = Date.now(),
 ) {
-  if (verifiedLive(value, now)) return "LIVE · verified by Livepeer";
+  if (verifiedLive(value, now)) return "LIVE";
   const labels: Record<LiveStatus, string> = {
     creating: "Preparing broadcast",
     provisioning_unknown: "Setup needs review",
@@ -83,6 +87,26 @@ export function liveStatusLabel(
   return labels[value.status] || "Status not verified";
 }
 
+function isFrameWorksHost(host: string) {
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+frameworks\.network$/.test(
+    host,
+  );
+}
+
+export function checkedLivePlaybackHost(host: string) {
+  return (
+    [
+      "playback.livepeer.studio",
+      "livepeercdn.studio",
+      "livepeercdn.com",
+      "lp-playback.studio",
+    ].includes(host) ||
+    host.endsWith(".livepeercdn.studio") ||
+    host.endsWith(".lp-playback.studio") ||
+    isFrameWorksHost(host)
+  );
+}
+
 export function checkedLivePlayback(value: unknown) {
   if (
     typeof value !== "string" ||
@@ -92,17 +116,8 @@ export function checkedLivePlayback(value: unknown) {
     return null;
   try {
     const url = new URL(value);
-    const allowed =
-      [
-        "playback.livepeer.studio",
-        "livepeercdn.studio",
-        "livepeercdn.com",
-        "lp-playback.studio",
-      ].includes(url.hostname) ||
-      url.hostname.endsWith(".livepeercdn.studio") ||
-      url.hostname.endsWith(".lp-playback.studio");
     if (
-      !allowed ||
+      !checkedLivePlaybackHost(url.hostname) ||
       url.protocol !== "https:" ||
       url.username ||
       url.password ||
@@ -119,7 +134,25 @@ export function checkedLivePlayback(value: unknown) {
   }
 }
 
-export function checkedWhipUrl(value: unknown) {
+export function checkedWhipUrl(
+  value: unknown,
+  provider: LiveConfig["provider"] = "livepeer",
+) {
+  if (provider === "frameworks" && typeof value === "string") {
+    try {
+      const url = new URL(value);
+      if (
+        isFrameWorksHost(url.hostname) &&
+        /^\/webrtc\/[A-Za-z0-9_-]{16,128}$/.test(url.pathname) &&
+        value === `https://${url.hostname}${url.pathname}`
+      ) {
+        return value;
+      }
+    } catch {
+      // Keep provider URLs and stream keys out of user-facing errors.
+    }
+    throw new Error("The API returned an invalid FrameWorks ingest endpoint.");
+  }
   if (
     typeof value !== "string" ||
     !/^https:\/\/playback\.livepeer\.studio\/webrtc\/[A-Za-z0-9_-]{8,128}$/.test(
@@ -155,13 +188,16 @@ export function checkedLivepeerEdge(value: string) {
 }
 
 export function checkedIngest(value: LiveIngest, id: string) {
+  const provider = value.provider ?? "livepeer";
   if (
     value.stream_id !== id ||
     !/^[A-Za-z0-9_-]{8,128}$/.test(value.stream_key) ||
-    value.rtmp_server !== "rtmp://rtmp.livepeer.studio/live"
+    (provider === "frameworks"
+      ? value.rtmp_server !== null
+      : value.rtmp_server !== "rtmp://rtmp.livepeer.studio/live")
   )
     throw new Error("The API returned invalid encoder settings.");
-  checkedWhipUrl(value.whip_url);
+  checkedWhipUrl(value.whip_url, provider);
   if (!value.whip_url.endsWith("/" + value.stream_key))
     throw new Error("Encoder settings do not match this broadcast.");
   return value;
@@ -176,7 +212,7 @@ export async function boundedSdp(response: Response) {
       .startsWith("application/sdp")
   )
     throw new Error(
-      "Livepeer did not accept the broadcast connection. Stop and retry.",
+      "The broadcast gateway rejected the connection. Stop and retry.",
     );
   if (!response.body)
     throw new Error("The provider returned no broadcast answer.");

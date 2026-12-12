@@ -353,7 +353,7 @@ export function LiveScreen({
           request_id: Crypto.randomUUID(),
           title: title.trim(),
           description: description.trim(),
-          record,
+          record: record && config?.recording_supported !== false,
         };
       } catch {
         setError("Couldn’t prepare the broadcast. Reopen Ziipa over HTTPS.");
@@ -621,7 +621,7 @@ export function LiveScreen({
                 multiline
                 placeholder="Let your community know what to expect"
               />
-              <Pressable
+              {config?.recording_supported !== false && <Pressable
                 accessibilityRole="checkbox"
                 accessibilityState={{
                   checked: record,
@@ -648,9 +648,9 @@ export function LiveScreen({
                 <Text style={[styles.body, { flex: 1 }]}>
                   Record as a private draft. I have permission to record.
                 </Text>
-              </Pressable>
-              <HelpLabel label={record ? "Recording on" : "Recording off"}
-                help="Confirm rights for participants, music and media before recording. Preparing sends no media. Your provider may retain a recording. Imports stay private until published." />
+              </Pressable>}
+              {config?.recording_supported !== false && <HelpLabel label={record ? "Recording on" : "Recording off"}
+                help="Confirm rights for participants, music and media before recording. Preparing sends no media. Your provider may retain a recording. Imports stay private until published." />}
               <Action
                 title={
                   createRequest.current
@@ -686,13 +686,15 @@ export function LiveScreen({
                   {liveStatusLabel(selected, clock)}
                 </Text>
                 <Text style={styles.body}>{selected.detail}</Text>
-                <Text style={styles.small}>
-                  {selected.record
-                    ? "Recording is on. Before going live, open Live & recordings to enable private saving and clips. The streaming service may keep its own recording."
-                    : "Recording is off for this broadcast. Prepare a new broadcast with recording selected to create a recording; it cannot be added retroactively."}
-                </Text>
+                {selected.provider !== "frameworks" && (
+                  <Text style={styles.small}>
+                    {selected.record
+                      ? "Recording is on. Before going live, open Live & recordings to enable private saving and clips. The streaming service may keep its own recording."
+                      : "Recording is off for this broadcast. Prepare a new broadcast with recording selected to create a recording; it cannot be added retroactively."}
+                  </Text>
+                )}
               </View>
-              {!["creating", "provisioning_unknown"].includes(
+              {selected.provider !== "frameworks" && !["creating", "provisioning_unknown"].includes(
                 selected.status,
               ) && (
                 <LiveDestinations
@@ -750,6 +752,7 @@ export function LiveScreen({
                       ref={transmitter}
                       enabled={enabled}
                       busy={!!busy}
+                      externalEncoderSupported={selected.provider !== "frameworks" && config?.external_encoder_supported !== false}
                       canStart={canStart}
                       onStart={begin}
                       onStop={stopBroadcast}

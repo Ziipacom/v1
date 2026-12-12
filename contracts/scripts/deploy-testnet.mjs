@@ -7,7 +7,8 @@ if (chainId !== 84532) throw new Error('This command only deploys to Base Sepoli
 const rpcUrl = process.env.BASE_SEPOLIA_RPC || 'https://sepolia.base.org';
 const privateKey = process.env.DEPLOYER_PRIVATE_KEY;
 if (!/^0x[0-9a-fA-F]{64}$/.test(privateKey || '')) throw new Error('Set DEPLOYER_PRIVATE_KEY for a funded Base Sepolia deployment wallet.');
-const provider = new JsonRpcProvider(rpcUrl, chainId, {staticNetwork: true});
+// Detect the RPC network before creating a signer. Static mode trusts the configured ID.
+const provider = new JsonRpcProvider(rpcUrl);
 if ((await provider.getNetwork()).chainId !== BigInt(chainId)) throw new Error('RPC chain mismatch.');
 const signer = new Wallet(privateKey, provider);
 const balance = await provider.getBalance(signer.address);

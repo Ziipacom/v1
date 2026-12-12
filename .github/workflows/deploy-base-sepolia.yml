@@ -21,6 +21,20 @@ jobs:
           cache: npm
           cache-dependency-path: contracts/package-lock.json
       - run: npm ci
+      - run: npm run compile
+      - name: Start local EVM
+        run: |
+          npm run node > hardhat.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -fsS -X POST http://127.0.0.1:8545 \
+              -H 'content-type: application/json' \
+              --data '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}' >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat hardhat.log
+          exit 1
       - run: npm test
       - run: npm run deploy:base-sepolia
         env:

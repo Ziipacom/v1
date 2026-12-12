@@ -382,6 +382,8 @@ async def destination_snapshot(session, row, *, observe=False):
     output = [receipt('ziipa', 'built_in', 'live' if public_ready else 'ended' if row.status == 'ended' else
                       'starting' if row.publish_enabled else 'ready', 'Public Live Feed', enabled=True,
                       verified_at=row.checked_at if public_ready else None)]
+    if row.provider == live.frameworks.PROVIDER:
+        return {'destinations': output, 'max_external_destinations': 0}
     editable = row.status == 'prepared' and not row.publish_enabled
     active = bool(row.publish_enabled and row.status not in ('ending', 'ended'))
     saved = rows_for(session, row)
@@ -394,7 +396,7 @@ async def destination_snapshot(session, row, *, observe=False):
         grant, target = channel_for(session, row.owner_id, provider) if mode == 'connected' else (None, None)
         target_id = dest.channel_id if dest is not None else (target or {}).get('id')
         target_name = (target or {}).get('name') if target_id == (target or {}).get('id') else None
-        ready = is_enabled(provider) and live.configured()
+        ready = is_enabled(provider) and live.legacy_configured()
         tokens = None
         if grant and ready:
             try:
@@ -498,6 +500,8 @@ async def select_destination(stream_id: uuid.UUID, request: Request, user: User 
                              session: Session = Depends(db)):
     data = await selection_input(request)
     row = live.owned(session, stream_id, user)
+    if row.provider == live.frameworks.PROVIDER:
+        raise HTTPException(409, 'This broadcast is available on Ziipa only.')
     provider = data.provider
     if provider == 'twitch':
         try:

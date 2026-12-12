@@ -142,7 +142,7 @@ def add_attestation(session, user, band: AgeBand):
         state.privacy = {**(state.privacy or {}), **PRIVATE_PRIVACY}
 
 
-def confirm_age(data: EligibilityInput, session, user):
+async def confirm_age(data: EligibilityInput, session, user):
     from app import User
 
     if session.scalar(select(User.id).where(User.id == user.id).with_for_update()) is None:
@@ -150,6 +150,9 @@ def confirm_age(data: EligibilityInput, session, user):
     if access_band(session, user) != 'unknown':
         raise HTTPException(409, 'This account already has an age attestation.')
     band = declared_band(data)
+    if band in ('13-15', '16-17'):
+        from live_api import close_frameworks_account_streams
+        await close_frameworks_account_streams(user.id, session)
     try:
         add_attestation(session, user, band)
         session.commit()

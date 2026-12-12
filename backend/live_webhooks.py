@@ -135,7 +135,8 @@ async def receive(request: Request, session: Session = Depends(db)):
         if not isinstance(stream_hint, dict):
             raise HTTPException(400, 'Webhook stream binding is missing.')
         provider_stream_id = id_value(stream_hint.get('id'))
-    matches = list(session.scalars(select(live.LiveStream).where(live.LiveStream.provider_id == provider_stream_id).limit(2)))
+    matches = list(session.scalars(select(live.LiveStream).where(
+        live.LiveStream.provider == 'livepeer', live.LiveStream.provider_id == provider_stream_id).limit(2)))
     if len(matches) != 1:
         return {'accepted': True, 'ignored': True}
     identity = matches[0]

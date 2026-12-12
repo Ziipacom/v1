@@ -76,8 +76,11 @@ def role(user_id: int, data: service.RoleDecision, user: User = Depends(current_
 
 
 @router.patch('/users/{user_id}/status', dependencies=[Depends(guard)])
-def status(user_id: int, data: service.StatusDecision, user: User = Depends(current_user), session: Session = Depends(db)):
+async def status(user_id: int, data: service.StatusDecision, user: User = Depends(current_user), session: Session = Depends(db)):
     result = service.change_status(session, user, user_id, data)
+    if data.status == 'suspended':
+        from live_api import close_frameworks_account_streams
+        await close_frameworks_account_streams(user_id, session)
     session.commit()
     if data.status == 'suspended':
         try:

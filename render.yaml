@@ -78,6 +78,18 @@ services:
         sync: false
       - key: LIVEPEER_API_KEY
         sync: false
+      - key: ZIIPA_FRAMEWORKS_LIVE_ENABLED
+        value: "0"
+      - key: ZIIPA_FRAMEWORKS_LIVE_TENANT_ID
+        sync: false
+      - key: ZIIPA_FRAMEWORKS_LIVE_API_TOKEN
+        sync: false
+      - key: ZIIPA_FRAMEWORKS_LIVE_OFFICIAL_CLUSTER_ID
+        sync: false
+      - key: ZIIPA_FRAMEWORKS_LIVE_INGEST_HOST
+        sync: false
+      - key: ZIIPA_FRAMEWORKS_LIVE_PLAYBACK_HOST
+        sync: false
       # New features stay disabled in application defaults. Set these manually
       # only after the matching free Oracle workflow/render release passes its
       # native acceptance and provider/notification consent checks. Never add

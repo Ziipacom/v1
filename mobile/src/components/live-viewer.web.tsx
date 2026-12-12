@@ -1,7 +1,7 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import Hls from "hls.js";
-import { checkedLivePlayback } from "../lib/live-types";
+import { checkedLivePlayback, checkedLivePlaybackHost } from "../lib/live-types";
 import { styles } from "../theme";
 
 export function LiveViewer({ url }: { url: string }) {
@@ -33,17 +33,8 @@ export function LiveViewer({ url }: { url: string }) {
         backBufferLength: 0,
         xhrSetup(xhr, requestUrl) {
           const parsed = new URL(requestUrl);
-          const allowed =
-            [
-              "playback.livepeer.studio",
-              "livepeercdn.studio",
-              "livepeercdn.com",
-              "lp-playback.studio",
-            ].includes(parsed.hostname) ||
-            parsed.hostname.endsWith(".livepeercdn.studio") ||
-            parsed.hostname.endsWith(".lp-playback.studio");
           if (
-            !allowed ||
+            !checkedLivePlaybackHost(parsed.hostname) ||
             parsed.protocol !== "https:" ||
             parsed.username ||
             parsed.password ||

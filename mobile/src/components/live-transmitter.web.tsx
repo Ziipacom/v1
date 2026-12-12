@@ -187,7 +187,7 @@ export const LiveTransmitter = forwardRef<
     try {
       const ingest = await onStart();
       if (!mounted.current || current !== generation.current) return;
-      const endpoint = checkedWhipUrl(ingest.whip_url);
+      const endpoint = checkedWhipUrl(ingest.whip_url, ingest.provider);
       const abort = new AbortController();
       controller.current = abort;
       timeout.current = setTimeout(() => {
@@ -198,26 +198,34 @@ export const LiveTransmitter = forwardRef<
           );
         }
       }, 25000);
-      // Livepeer's own client resolves the regional edge with HEAD before SDP negotiation.
-      // No Ziipa bearer, cookies or provider API key are sent to the media provider.
-      const discovery = await fetch(endpoint, {
-        method: "HEAD",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        mode: "cors",
-        signal: abort.signal,
-      });
-      const edge = checkedLivepeerEdge(discovery.url);
+      const direct = ingest.provider === "frameworks";
+      // FrameWorks supplies an already resolved WHIP endpoint. The legacy
+      // transport still resolves the regional edge through Livepeer's HEAD.
+      const edge = direct
+        ? new URL(endpoint)
+        : checkedLivepeerEdge(
+            (
+              await fetch(endpoint, {
+                method: "HEAD",
+                credentials: "omit",
+                referrerPolicy: "no-referrer",
+                mode: "cors",
+                signal: abort.signal,
+              })
+            ).url,
+          );
       if (current !== generation.current) return;
       const connection = new RTCPeerConnection({
-        iceServers: [
-          { urls: "stun:" + edge.hostname },
-          {
-            urls: "turn:" + edge.hostname,
-            username: "livepeer",
-            credential: "livepeer",
-          },
-        ],
+        iceServers: direct
+          ? []
+          : [
+              { urls: "stun:" + edge.hostname },
+              {
+                urls: "turn:" + edge.hostname,
+                username: "livepeer",
+                credential: "livepeer",
+              },
+            ],
       });
       peer.current = connection;
       connection.onconnectionstatechange = () => {
@@ -227,7 +235,7 @@ export const LiveTransmitter = forwardRef<
           setPending(false);
           setSending(true);
           noticeRef.current(
-            "Media transport connected. Waiting for Livepeer to verify that the broadcast is live.",
+            "Camera connected. Waiting for live playback.",
           );
         } else if (
           ["failed", "disconnected"].includes(connection.connectionState)

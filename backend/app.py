@@ -399,8 +399,8 @@ def register(data: EligibilityRegister | Register, response: Response, session: 
 
 
 @app.post('/api/auth/confirm-age', dependencies=[Depends(guard)])
-def confirm_account_age(data: EligibilityInput, user: User = Depends(current_user), session: Session = Depends(db)):
-    return confirm_age(data, session, user)
+async def confirm_account_age(data: EligibilityInput, user: User = Depends(current_user), session: Session = Depends(db)):
+    return await confirm_age(data, session, user)
 
 
 @app.post('/api/auth/login', dependencies=[Depends(guard)])

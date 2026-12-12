@@ -1,7 +1,7 @@
-"""Owner-scoped Livepeer control plane. This module never captures a camera.
+"""Owner-scoped Live control plane. This module never captures a camera.
 
 Only the ingest endpoint returns a stream credential. A successful create/start
-is NOT evidence of a public broadcast; live status comes from Livepeer reads.
+is not evidence of a public broadcast. Live status comes from provider reads.
 """
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -18,6 +18,7 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, 
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
 from app import Base, User, current_user, db, guard, settings
+import frameworks_broadcasts as frameworks
 from teen_access import enforce_known_viewer
 
 
@@ -42,6 +43,7 @@ VERIFIED_SECONDS = 20
 PROVIDER_TIMEOUT_SECONDS = 12
 CDN_HOSTS = frozenset({'playback.livepeer.studio', 'livepeercdn.studio', 'livepeercdn.com', 'lp-playback.studio'})
 PROVIDER_RETIRED_DETAIL = 'Live broadcasting is unavailable while Ziipa changes streaming providers.'
+FRAMEWORKS_SLOT_LOCK = 693498100
 
 
 def now():
@@ -57,7 +59,7 @@ router = APIRouter(prefix='/api/live', dependencies=[Depends(no_store)])
 
 
 class LiveStream(Base):
-    """Saved broadcast from the legacy Livepeer Studio integration."""
+    """Owner broadcast and its provider-specific binding."""
 
     __tablename__ = 'live_streams'
     __table_args__ = (UniqueConstraint('owner_id', 'request_id'),)
@@ -66,7 +68,9 @@ class LiveStream(Base):
     request_id: Mapped[str] = mapped_column(String(36))
     title: Mapped[str] = mapped_column(String(140))
     description: Mapped[str] = mapped_column(String(1000), default='')
+    provider: Mapped[str] = mapped_column(String(16), default='livepeer', server_default='livepeer')
     provider_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    frameworks_relay_id: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True, unique=True)
     playback_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     playback_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default='creating')
@@ -111,19 +115,21 @@ def livepeer_studio_retired():
 
 
 def retired_studio_stream(row):
-    # All rows in this model were provisioned against Studio. Keep replacement
-    # providers in separately identified records so they use their own cleanup.
-    return type(row) is LiveStream and livepeer_studio_retired()
+    return row.provider != frameworks.PROVIDER and livepeer_studio_retired()
 
 
 def configured():
+    return frameworks.route_config() is not None or legacy_configured()
+
+
+def legacy_configured():
     return not livepeer_studio_retired() and bool(config.livepeer_api_key.get_secret_value().strip())
 
 
 def require_provider():
     if livepeer_studio_retired():
         raise HTTPException(503, PROVIDER_RETIRED_DETAIL)
-    if not configured():
+    if not legacy_configured():
         raise HTTPException(409, 'Livepeer is not configured on the Ziipa API. An administrator must set LIVEPEER_API_KEY before public broadcasting is available.')
 
 
@@ -259,10 +265,10 @@ def is_fresh(row):
 
 DETAILS = {
     'creating': 'Broadcast provisioning has not finished. Reuse the same request ID; do not create a duplicate.',
-    'provisioning_unknown': 'Provisioning could not be confirmed. An administrator should reconcile this request in Livepeer before another attempt.',
+    'provisioning_unknown': 'Provisioning could not be confirmed. End this broadcast before starting another.',
     'prepared': 'Broadcast prepared. Public intake is disabled until you explicitly start.',
-    'awaiting_media': 'Public intake is enabled, but Livepeer has not confirmed incoming media. Start your WHIP broadcaster or OBS encoder.',
-    'live': 'Livepeer confirmed incoming media. Playback can take a few moments to become available.',
+    'awaiting_media': 'Waiting for the provider to confirm incoming camera and microphone media.',
+    'live': 'The provider confirmed this broadcast is live.',
     'unknown': 'Current provider status has not been verified. This broadcast is not listed as live.',
     'ending': 'Ending has not been confirmed. Stop your encoder and retry End broadcast.',
     'ended': 'Broadcast ended. Ingest is disabled; this broadcast cannot restart.',
@@ -270,13 +276,14 @@ DETAILS = {
 
 
 def serialize(row, owner=True):
-    retired = livepeer_studio_retired()
+    retired = retired_studio_stream(row)
+    available = not retired and (row.provider != frameworks.PROVIDER or frameworks.route_config() is not None)
     status = row.status
-    live = not retired and status == 'live' and row.publish_enabled and is_fresh(row)
+    live = available and status == 'live' and row.publish_enabled and is_fresh(row)
     if status == 'live' and not live:
         status = 'unknown'
     value = {'id': row.id, 'title': row.title, 'description': row.description,
-             'provider': 'livepeer', 'status': status, 'live': live,
+             'provider': row.provider or 'livepeer', 'status': status, 'live': live,
              'playback_url': row.playback_url if live else None,
              'created_at': row.created_at.isoformat(),
              'checked_at': row.checked_at.isoformat() if row.checked_at else None,
@@ -289,6 +296,8 @@ def serialize(row, owner=True):
 
 
 async def read_provider_stream(row):
+    if row.provider == frameworks.PROVIDER:
+        raise HTTPException(409, 'This broadcast uses the Ziipa-only FrameWorks route.')
     raw = await provider_request('GET', '/stream/' + checked_uuid(row.provider_id), allow_missing=True)
     if raw is None:
         return None
@@ -298,7 +307,10 @@ async def read_provider_stream(row):
 
 
 async def refresh_stream(row):
-    if livepeer_studio_retired() or row.status == 'ended' or not row.provider_id:
+    if retired_studio_stream(row) or row.status == 'ended' or not row.provider_id:
+        return
+    if row.provider == frameworks.PROVIDER:
+        await refresh_frameworks_stream(row)
         return
     try:
         raw = await read_provider_stream(row)
@@ -345,17 +357,133 @@ async def refresh_stream(row):
             row.status = 'unknown'
         raise
 
+
+def frameworks_binding(row):
+    if not (row.provider_id and row.frameworks_relay_id and row.playback_id):
+        return None
+    return frameworks.BroadcastStream(frameworks.broadcast_name(row.id), row.frameworks_relay_id,
+                                     row.provider_id, row.playback_id)
+
+
+async def refresh_frameworks_stream(row):
+    if not row.publish_enabled or row.status == 'ending':
+        return
+    binding = frameworks_binding(row)
+    if binding is None:
+        row.status, row.checked_at = 'unknown', None
+        raise HTTPException(502, 'FrameWorks broadcast identity needs reconciliation.')
+    session = object_session(row)
+    row_id, stamp = row.id, row.checked_at
+    # Slow provider reads cannot keep account locks or overwrite a concurrent End.
+    session.commit()
+    failure = None
+    try:
+        present, playback = await frameworks.call('viewer_playback', binding)
+    except HTTPException as error:
+        failure = error
+    current = session.get(LiveStream, row_id, populate_existing=True, with_for_update=True)
+    if current is None:
+        raise HTTPException(404, 'Broadcast not found.')
+    if (current.publish_enabled and current.status != 'ending' and current.checked_at == stamp
+            and frameworks_binding(current) == binding):
+        if failure:
+            current.status, current.checked_at = 'unknown', None
+        elif not present:
+            # The control plane can hide a pending deletion. Keep the former
+            # public manifest for explicit teardown verification.
+            current.status, current.publish_enabled, current.checked_at = 'ending', False, None
+        elif playback and current.playback_url not in (None, playback):
+            current.status, current.checked_at = 'unknown', None
+        else:
+            if playback:
+                current.playback_url = playback
+            current.checked_at = now()
+            current.status = 'live' if playback else 'awaiting_media'
+    if failure:
+        raise failure
+
+
+def check_frameworks_broadcaster(session, owner):
+    from account_services import AccountState, PrivacyInput
+    from age_policy import access_band
+    if access_band(session, owner) != '18+':
+        raise HTTPException(403, 'Confirm adult eligibility before broadcasting.')
+    account = session.get(AccountState, owner.id)
+    privacy = PrivacyInput(**(account.privacy or {})) if account else PrivacyInput()
+    if privacy.profile_visibility != 'public' or not privacy.discoverable:
+        raise HTTPException(409, 'Live broadcasting requires a public, discoverable profile.')
+
+
+async def start_frameworks_stream(row, user, session):
+    if frameworks.route_config() is None:
+        raise HTTPException(503, 'The FrameWorks broadcast gateway is unavailable.')
+    check_frameworks_broadcaster(session, user)
+    if row.publish_enabled or row.status in ('awaiting_media', 'live'):
+        return serialize(row)
+    if row.status != 'prepared':
+        raise HTTPException(409, 'End or reconcile this broadcast before preparing another.')
+    stream_id, owner_id = row.id, user.id
+    session.commit()
+    await frameworks.call('assert_free_route')
+    row = owned(session, stream_id, user)
+    check_frameworks_broadcaster(session, public_action_owner(session, owner_id))
+    if row.status != 'prepared':
+        raise HTTPException(409, 'This broadcast changed before the provider could start.')
+    if session.get_bind().dialect.name == 'postgresql':
+        session.execute(select(func.pg_advisory_xact_lock(FRAMEWORKS_SLOT_LOCK)))
+    active = session.scalar(select(func.count()).select_from(LiveStream).where(
+        LiveStream.provider == frameworks.PROVIDER, LiveStream.status.not_in(('prepared', 'ended'))))
+    if active >= frameworks.CONCURRENT_FREE_LIMIT:
+        raise HTTPException(429, 'All Ziipa Live broadcast slots are in use. Try again after a broadcast ends.')
+    row.status = 'creating'
+    session.commit()  # Reserve this managed name and a Free slot before the provider write.
+    try:
+        stream = await frameworks.call('prepare', frameworks.broadcast_name(stream_id))
+    except HTTPException:
+        row = owned(session, stream_id, user)
+        if row.status == 'creating':
+            row.status = 'provisioning_unknown'
+        session.commit()
+        raise
+    row = owned(session, stream_id, user)
+    row.provider_id, row.frameworks_relay_id, row.playback_id = stream.raw_id, stream.relay_id, stream.playback_id
+    try:
+        check_frameworks_broadcaster(session, public_action_owner(session, owner_id))
+        if row.status != 'creating':
+            raise HTTPException(409, 'This broadcast changed while the provider prepared it. End it to finish cleanup.')
+    except HTTPException:
+        row.status, row.publish_enabled = 'ending', False
+        session.commit()
+        raise
+    row.publish_enabled, row.status = True, 'awaiting_media'
+    session.commit()
+    return serialize(row)
+
+
+async def close_frameworks_stream(row):
+    if row.status == 'ended':
+        return
+    if row.status != 'prepared':
+        await frameworks.call('close', frameworks.broadcast_name(row.id), frameworks_binding(row),
+                              row.playback_url, cleanup=True)
+    row.publish_enabled, row.playback_url, row.checked_at = False, None, None
+    row.status, row.ended_at = 'ended', now()
+
+
 @router.get('/config', dependencies=[Depends(enforce_known_viewer)])
 def live_config():
-    ready = configured()
+    frame_ready = frameworks.route_config() is not None
+    ready = frame_ready or legacy_configured()
     retired = livepeer_studio_retired()
     detail = 'Public broadcasting is unavailable. Camera recording remains private.'
-    if retired:
-        detail = PROVIDER_RETIRED_DETAIL
-    elif ready:
+    if ready:
         detail = 'Start a broadcast when you are ready to go live.'
-    return {'configured': ready, 'provider': 'livepeer', 'browser_ingest': 'whip',
-            'native_ingest': 'whip', 'external_encoder_supported': not retired, 'twitch_simulcast': not retired,
+    elif retired:
+        detail = PROVIDER_RETIRED_DETAIL
+    legacy_controls = not retired and not frame_ready
+    return {'configured': ready, 'provider': frameworks.PROVIDER if frame_ready else 'livepeer', 'browser_ingest': 'whip',
+            'native_ingest': 'whip', 'external_encoder_supported': legacy_controls, 'twitch_simulcast': legacy_controls,
+            'recording_supported': legacy_controls,
             'poll_interval_seconds': 10, 'detail': detail}
 
 
@@ -367,7 +495,11 @@ def list_streams(user: User = Depends(current_user), session: Session = Depends(
 
 @router.post('/streams', status_code=201, dependencies=[Depends(guard)])
 async def create_stream(data: CreateLive, user: User = Depends(current_user), session: Session = Depends(db)):
-    require_provider()
+    frame_ready = frameworks.route_config() is not None
+    if not frame_ready:
+        require_provider()
+    elif data.record:
+        raise HTTPException(409, 'Live recording is unavailable for this gateway.')
     # Serialize owner provisioning attempts, including the duplicate-ID check.
     public_action_owner(session, user.id)
     row = session.scalar(select(LiveStream).where(LiveStream.owner_id == user.id, LiveStream.request_id == str(data.request_id)))
@@ -379,9 +511,14 @@ async def create_stream(data: CreateLive, user: User = Depends(current_user), se
     daily = session.scalar(select(func.count()).select_from(LiveStream).where(LiveStream.owner_id == user.id, LiveStream.created_at >= now() - timedelta(days=1)))
     if open_count >= config.live_max_streams_per_owner or daily >= config.live_daily_create_limit:
         raise HTTPException(429, 'Broadcast creation limit reached. End unused broadcasts or wait for the daily limit to reset.')
-    row = LiveStream(owner_id=user.id, request_id=str(data.request_id), title=data.title.strip(), description=data.description.strip(), record=data.record, status='creating')
+    row = LiveStream(owner_id=user.id, request_id=str(data.request_id), title=data.title.strip(),
+                     description=data.description.strip(), record=data.record,
+                     provider=frameworks.PROVIDER if frame_ready else 'livepeer',
+                     status='prepared' if frame_ready else 'creating')
     session.add(row)
     session.commit()  # Persist an idempotency reservation before a billable call.
+    if frame_ready:
+        return serialize(row)
     try:
         public_action_owner(session, user.id)
     except HTTPException:
@@ -426,7 +563,8 @@ async def start_stream(stream_id: uuid.UUID, data: StartLive, user: User = Depen
     row = owned(session, stream_id, user)
     owner_id = user.id
     public_action_owner(session, owner_id)
-    require_provider()
+    if row.provider != frameworks.PROVIDER:
+        require_provider()
     if data.confirm_public is not True:
         raise HTTPException(422, 'Confirm that this broadcast will be publicly viewable before enabling ingest.')
     from account_services import AccountState, PrivacyInput
@@ -434,6 +572,8 @@ async def start_stream(stream_id: uuid.UUID, data: StartLive, user: User = Depen
     privacy = PrivacyInput(**(account.privacy or {})) if account else PrivacyInput()
     if privacy.profile_visibility != 'public':
         raise HTTPException(409, 'Public broadcasting requires a public profile. Change your privacy setting deliberately before starting; private or members-only streaming is not available.')
+    if row.provider == frameworks.PROVIDER:
+        return await start_frameworks_stream(row, user, session)
     if row.status in ('creating', 'provisioning_unknown', 'ending', 'ended') or not row.provider_id:
         raise HTTPException(409, 'This broadcast cannot start. Prepare a new broadcast or resolve its pending state.')
     destination = session.get(TwitchDestination, row.id)
@@ -557,6 +697,8 @@ def twitch_destination(stream_id: uuid.UUID, user: User = Depends(current_user),
 async def set_twitch_destination(stream_id: uuid.UUID, data: TwitchDestinationInput,
                                 user: User = Depends(current_user), session: Session = Depends(db)):
     row = owned(session, stream_id, user)
+    if row.provider == frameworks.PROVIDER:
+        raise HTTPException(409, 'This broadcast is available on Ziipa only.')
     owner_id = user.id
     destination = session.get(TwitchDestination, row.id)
     if not data.enabled:
@@ -649,7 +791,8 @@ async def set_twitch_destination(stream_id: uuid.UUID, data: TwitchDestinationIn
 async def ingest(stream_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
     row = owned(session, stream_id, user)
     public_action_owner(session, user.id)
-    require_provider()
+    if row.provider != frameworks.PROVIDER:
+        require_provider()
     from account_services import AccountState, PrivacyInput
     account = session.get(AccountState, user.id)
     privacy = PrivacyInput(**(account.privacy or {})) if account else PrivacyInput()
@@ -657,6 +800,20 @@ async def ingest(stream_id: uuid.UUID, user: User = Depends(current_user), sessi
         raise HTTPException(409, 'Public ingest is unavailable for a private or members-only profile.')
     if not row.publish_enabled or row.status not in ('awaiting_media', 'live', 'unknown'):
         raise HTTPException(409, 'Enable public ingest before requesting encoder credentials.')
+    if row.provider == frameworks.PROVIDER:
+        binding = frameworks_binding(row)
+        if binding is None:
+            raise HTTPException(409, 'FrameWorks ingest has not been verified for this broadcast.')
+        owner_id, row_id = user.id, row.id
+        check_frameworks_broadcaster(session, user)
+        session.commit()
+        endpoint, key = await frameworks.call('owner_ingest', binding)
+        row = owned(session, row_id, user)
+        check_frameworks_broadcaster(session, public_action_owner(session, owner_id))
+        if not row.publish_enabled or frameworks_binding(row) != binding:
+            raise HTTPException(409, 'This broadcast changed before encoder setup. Review the broadcast status.')
+        return {'stream_id': row.id, 'provider': frameworks.PROVIDER, 'whip_url': endpoint,
+                'rtmp_server': None, 'stream_key': key, 'detail': 'Private encoder credentials.'}
     raw = await read_provider_stream(row)
     if raw is None or raw['suspended'] or playback_policy(raw).get('type') != 'public':
         raise HTTPException(409, 'Livepeer ingest is not available for this broadcast.')
@@ -671,6 +828,20 @@ async def ingest(stream_id: uuid.UUID, user: User = Depends(current_user), sessi
 @router.post('/streams/{stream_id}/end', dependencies=[Depends(guard)])
 async def end_stream(stream_id: uuid.UUID, user: User = Depends(current_user), session: Session = Depends(db)):
     row = owned(session, stream_id, user)
+    if row.provider == frameworks.PROVIDER:
+        if row.status in ('prepared', 'ended'):
+            await close_frameworks_stream(row)
+            session.commit()
+            return serialize(row)
+        name, binding, playback = frameworks.broadcast_name(row.id), frameworks_binding(row), row.playback_url
+        row.publish_enabled, row.checked_at, row.status = False, None, 'ending'
+        session.commit()  # Unlist even when FrameWorks cannot confirm the provider stop.
+        await frameworks.call('close', name, binding, playback, cleanup=True)
+        row = owned(session, stream_id, user)
+        row.playback_url = None
+        row.status, row.ended_at = 'ended', row.ended_at or now()
+        session.commit()
+        return serialize(row)
     from live_networks import cleanup_broadcast_destinations
     if retired_studio_stream(row):
         await close_retired_studio_stream(row, session)
@@ -734,21 +905,25 @@ def public_visible(session, row, viewer, discovery=False):
 
 @router.get('/public', dependencies=[Depends(guard)])
 def public_streams(viewer: User | None = Depends(optional_viewer), session: Session = Depends(db)):
-    if livepeer_studio_retired():
+    frame_ready = frameworks.route_config() is not None
+    retired = livepeer_studio_retired()
+    if retired and not frame_ready:
         return []
     # Bounded cache of owner-verified states. Stale entries disappear; no
     # unauthenticated fan-out to all provider streams on every feed request.
     rows = session.scalars(select(LiveStream).where(LiveStream.publish_enabled.is_(True), LiveStream.status == 'live',
         LiveStream.checked_at >= now() - timedelta(seconds=VERIFIED_SECONDS)).order_by(LiveStream.checked_at.desc()).limit(20)).all()
-    return [serialize(row, owner=False) for row in rows if is_fresh(row) and row.playback_url and public_visible(session, row, viewer, discovery=True)]
+    return [serialize(row, owner=False) for row in rows
+            if (frame_ready if row.provider == frameworks.PROVIDER else not retired)
+            and is_fresh(row) and row.playback_url and public_visible(session, row, viewer, discovery=True)]
 
 
 @router.get('/public/{stream_id}', dependencies=[Depends(guard)])
 async def public_stream(stream_id: uuid.UUID, viewer: User | None = Depends(optional_viewer), session: Session = Depends(db)):
-    if livepeer_studio_retired():
+    if livepeer_studio_retired() and frameworks.route_config() is None:
         raise HTTPException(503, PROVIDER_RETIRED_DETAIL)
     row = session.scalar(select(LiveStream).where(LiveStream.id == str(stream_id), LiveStream.publish_enabled.is_(True)).with_for_update())
-    if not row or not public_visible(session, row, viewer):
+    if not row or retired_studio_stream(row) or not public_visible(session, row, viewer):
         raise HTTPException(404, 'Public broadcast is unavailable.')
     try:
         await refresh_stream(row)
@@ -776,6 +951,17 @@ async def close_retired_studio_stream(row, session):
     row.status, row.publish_enabled, row.playback_url = 'ended', False, None
 
 
+async def close_frameworks_account_streams(user_id, session):
+    rows = session.scalars(select(LiveStream).where(
+        LiveStream.owner_id == user_id, LiveStream.provider == frameworks.PROVIDER,
+        LiveStream.status != 'ended').with_for_update()).all()
+    try:
+        for row in rows:
+            await close_frameworks_stream(row)
+    except HTTPException:
+        raise HTTPException(503, 'FrameWorks broadcast shutdown has not been confirmed. Retry this change after the broadcast closes.') from None
+
+
 async def end_live_for_privacy(user_id: int, session: Session):
     """Caller holds its account transaction. Fail closed, preserving owner data.
 
@@ -784,7 +970,9 @@ async def end_live_for_privacy(user_id: int, session: Session):
     """
     from live_networks import cleanup_broadcast_destinations
     session.scalar(select(User).where(User.id == user_id).with_for_update())
-    rows = session.scalars(select(LiveStream).where(LiveStream.owner_id == user_id).with_for_update()).all()
+    await close_frameworks_account_streams(user_id, session)
+    rows = session.scalars(select(LiveStream).where(LiveStream.owner_id == user_id,
+                          LiveStream.provider != frameworks.PROVIDER).with_for_update()).all()
     for row in rows:
         if retired_studio_stream(row):
             try:

@@ -1,4 +1,4 @@
-"""FrameWorks control plane for the synthetic Live probe, separate from Studio rows."""
+"""FrameWorks control plane with a separately scoped synthetic Live probe."""
 import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -100,8 +100,8 @@ class ProbeError(RuntimeError):
     """Sanitized operational failure. Provider payloads and URL secrets stay private."""
 
 
-def _required(env, key, pattern):
-    value = env.get('ZIIPA_FRAMEWORKS_' + key, '')
+def _required(env, key, pattern, prefix='ZIIPA_FRAMEWORKS_'):
+    value = env.get(prefix + key, '')
     if not pattern.fullmatch(value):
         raise ProbeError(f'FrameWorks configuration is missing or invalid: {key}.')
     return value
@@ -113,12 +113,26 @@ TOKEN = re.compile(r'[\x21-\x7e]{16,4096}\Z')
 
 
 @dataclass(frozen=True)
-class FrameWorksConfig:
+class FrameWorksRouteConfig:
     tenant_id: str
     api_token: SecretStr = field(repr=False)
     cluster_id: str
     ingest_host: str
     playback_host: str
+
+    @classmethod
+    def route_from_env(cls, env, prefix='ZIIPA_FRAMEWORKS_'):
+        return dict(
+            tenant_id=_required(env, 'TENANT_ID', RELAY_ID, prefix),
+            api_token=SecretStr(_required(env, 'API_TOKEN', TOKEN, prefix)),
+            cluster_id=_required(env, 'OFFICIAL_CLUSTER_ID', RELAY_ID, prefix),
+            ingest_host=_required(env, 'INGEST_HOST', HOST, prefix),
+            playback_host=_required(env, 'PLAYBACK_HOST', HOST, prefix),
+        )
+
+
+@dataclass(frozen=True)
+class FrameWorksConfig(FrameWorksRouteConfig):
     playback_kid: str
     playback_key: ec.EllipticCurvePrivateKey = field(repr=False)
 
@@ -127,7 +141,7 @@ class FrameWorksConfig:
         env = os.environ if env is None else env
         if env.get('ZIIPA_FRAMEWORKS_SYNTHETIC_ENABLED') != '1':
             raise ProbeError('The FrameWorks synthetic probe is disabled.')
-        token = _required(env, 'API_TOKEN', TOKEN)
+        route = cls.route_from_env(env)
         try:
             pem = env.get('ZIIPA_FRAMEWORKS_PLAYBACK_PEM', '').replace('\\n', '\n')
             key = serialization.load_pem_private_key(pem.encode('ascii'), password=None)
@@ -135,15 +149,12 @@ class FrameWorksConfig:
             raise ProbeError('The FrameWorks playback signing key is missing or invalid.') from None
         if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
             raise ProbeError('The FrameWorks playback signing key must use P-256.')
-        return cls(tenant_id=_required(env, 'TENANT_ID', RELAY_ID), api_token=SecretStr(token),
-                   cluster_id=_required(env, 'OFFICIAL_CLUSTER_ID', RELAY_ID),
-                   ingest_host=_required(env, 'INGEST_HOST', HOST),
-                   playback_host=_required(env, 'PLAYBACK_HOST', HOST),
-                   playback_kid=_required(env, 'PLAYBACK_KID', PUBLIC_ID), playback_key=key)
+        return cls(**route, playback_kid=_required(env, 'PLAYBACK_KID', PUBLIC_ID), playback_key=key)
 
 
 @dataclass(frozen=True)
 class Stream:
+    name_pattern = PROBE_NAME
     name: str
     relay_id: str
     raw_id: str
@@ -151,8 +162,8 @@ class Stream:
 
     @classmethod
     def from_provider(cls, raw, name):
-        if not isinstance(raw, dict) or raw.get('name') != name or not PROBE_NAME.fullmatch(name):
-            raise ProbeError('The provider did not identify the synthetic stream.')
+        if not isinstance(raw, dict) or raw.get('name') != name or not cls.name_pattern.fullmatch(name):
+            raise ProbeError('The provider did not identify the managed stream.')
         relay_id, raw_id, playback_id = (raw.get(k) for k in ('id', 'streamId', 'playbackId'))
         if (not isinstance(relay_id, str) or not RELAY_ID.fullmatch(relay_id)
                 or not isinstance(playback_id, str) or not PUBLIC_ID.fullmatch(playback_id)):
@@ -264,6 +275,8 @@ def transport():
 
 
 class FrameWorks:
+    stream_type = Stream
+
     def __init__(self, config, client):
         self.config = config
         self.client = client
@@ -328,14 +341,14 @@ class FrameWorks:
             raise ProbeError('The provider-selected official cluster differs from the configured cluster.')
 
     def create(self, name):
-        if not PROBE_NAME.fullmatch(name):
-            raise ProbeError('Invalid synthetic stream name.')
+        if not self.stream_type.name_pattern.fullmatch(name):
+            raise ProbeError('Invalid managed stream name.')
         raw = _object(self._graphql(CREATE_STREAM, {'input': {'name': name, 'record': False,
                       'ingestMode': 'PUSH', 'liveVideoAbr': 'OFF'}}).get('createStream'))
         if raw.get('__typename') != 'Stream':
             raise ProbeError('FrameWorks did not confirm synthetic stream creation.')
         # Return identity even if later gates fail so the probe can clean it up.
-        return Stream.from_provider(raw, name), raw
+        return self.stream_type.from_provider(raw, name), raw
 
     def configure_playback(self, stream):
         policy = {'type': 'JWT', 'jwt': {'allowedKids': [self.config.playback_kid],
@@ -411,28 +424,36 @@ class FrameWorks:
         if 'stream' not in result:
             raise ProbeError('FrameWorks did not return the requested stream lookup.')
         raw = result['stream']
-        if raw is not None and Stream.from_provider(raw, stream.name) != stream:
+        if raw is not None and self.stream_type.from_provider(raw, stream.name) != stream:
             raise ProbeError('FrameWorks did not reconcile the exact synthetic stream.')
         return raw
 
     def verify_stream(self, stream):
-        raw = _object(self._graphql(READ_STREAM, {'id': stream.relay_id}).get('stream'))
-        count = _object(raw.get('recordings')).get('totalCount')
-        if (Stream.from_provider(raw, stream.name) != stream or raw.get('record') is not False
-                or raw.get('ingestMode') != 'PUSH' or raw.get('pushTargets') != []
-                or type(count) is not int or count != 0):
-            raise ProbeError('FrameWorks did not verify the expected recording-off, relay-free stream.')
+        raw = self.read_managed_stream(stream)
         self._assert_policy(raw, stream)
         return _object(raw.get('ingest')).get('isLive') is True
 
+    def read_managed_stream(self, stream, *, with_key=False, allow_missing=False):
+        query = READ_STREAM.replace('streamId playbackId', 'streamId playbackId streamKey') if with_key else READ_STREAM
+        result = self._graphql(query, {'id': stream.relay_id}, allow_missing_stream=allow_missing)
+        if allow_missing and 'stream' in result and result['stream'] is None:
+            return None
+        raw = _object(result.get('stream'))
+        count = _object(raw.get('recordings')).get('totalCount')
+        if (self.stream_type.from_provider(raw, stream.name) != stream or raw.get('record') is not False
+                or raw.get('ingestMode') != 'PUSH' or raw.get('pushTargets') != []
+                or type(count) is not int or count != 0):
+            raise ProbeError('FrameWorks did not verify the expected recording-off, relay-free stream.')
+        return raw
+
     def find(self, name):
-        if not PROBE_NAME.fullmatch(name):
-            raise ProbeError('Invalid synthetic stream name.')
+        if not self.stream_type.name_pattern.fullmatch(name):
+            raise ProbeError('Invalid managed stream name.')
         result = _object(self._graphql(FIND_STREAM, {'name': name}).get('streamsConnection'))
         nodes = result.get('nodes')
         if not isinstance(nodes, list) or _object(result.get('pageInfo')).get('hasNextPage') is not False:
             raise ProbeError('FrameWorks could not reconcile the synthetic stream without ambiguity.')
-        matching = [Stream.from_provider(row, name) for row in nodes if _object(row).get('name') == name]
+        matching = [self.stream_type.from_provider(row, name) for row in nodes if _object(row).get('name') == name]
         if len(matching) > 1:
             raise ProbeError('More than one provider stream matched the synthetic lease.')
         return matching[0] if matching else None
