@@ -18,3 +18,20 @@ export async function savePending(userId: number, value: Pending | null) {
     });
   else await SecureStore.deleteItemAsync(key);
 }
+
+import { parseWalletPreference, type WalletPreference } from "./wallet-types";
+export async function readWalletChoice(uid: number) {
+  return parseWalletPreference(
+    await SecureStore.getItemAsync("ziipa.wallet.choice." + uid),
+  );
+}
+export async function saveWalletChoice(
+  uid: number,
+  value: WalletPreference | null,
+) {
+  const key = "ziipa.wallet.choice." + uid;
+  if (!value) return SecureStore.deleteItemAsync(key);
+  await SecureStore.setItemAsync(key, JSON.stringify(value), {
+    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+  });
+}

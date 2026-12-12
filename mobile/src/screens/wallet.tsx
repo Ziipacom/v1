@@ -69,7 +69,13 @@ import {
   signWalletProof,
   walletConnectConfigured,
 } from "../lib/wallet-connector";
-import { readPending, savePending, type Pending } from "../lib/wallet-pending";
+import {
+  readPending,
+  savePending,
+  readWalletChoice,
+  saveWalletChoice,
+  type Pending,
+} from "../lib/wallet-pending";
 import { sourceMintItem } from "../lib/editor-source";
 import {
   assertWalletNetwork,
@@ -172,6 +178,8 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   const [connectorChoice, setConnectorChoice] = useState<
     "walletconnect" | "injected"
   >("walletconnect");
+  const preferredApp = useRef<"metamask" | "walletconnect">("walletconnect");
+  const [useMetaMask, setUseMetaMask] = useState(false);
   const [extraDetails, setExtraDetails] = useState(false);
   const [useIpfs, setUseIpfs] = useState(false);
   const [config, setConfig] = useState<WalletConfig | null>(null);
@@ -236,7 +244,8 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   const [split, setSplit] = useState("0");
   const chain = config?.chains.find((c) => c.id === chainId);
   const intentChain = config?.chains.find((c) => c.id === intent?.chain_id);
-  const localMediaStorage = chainId === 31337 && config?.storage === "local_ipfs";
+  const localMediaStorage =
+    chainId === 31337 && config?.storage === "local_ipfs";
   const mintAvailability = walletMintAvailability(config, chainId, kind);
   const activeLink = link?.chain_id === chainId ? link : null;
   const balance =
@@ -250,6 +259,8 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     currentWallet()?.address.toLowerCase() ===
       activeLink.address.toLowerCase() &&
     currentWallet()?.chainId === chainId;
+  const mintFee =
+    chain?.test_fees?.[kind === "mint_nft" ? "collectibles" : "factory"];
   const mintDisabled =
     !name.trim() ||
     (!mediaId && !imageUri.trim()) ||
@@ -263,6 +274,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
 
   function changed(fn: () => void) {
     fn();
+    setConsent(false);
     setMetadataId("");
     setMetadataRequest(Crypto.randomUUID());
     setIntent(null);
@@ -290,11 +302,23 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
       api<Intent[]>("/api/web3/intents"),
     ]);
     if (owner.current !== token) return;
-    const [p, settlement] = await Promise.all([
+    const [p, settlement, preference] = await Promise.all([
       readPending(session.user.id),
       api<Intent[]>("/api/rewards/settlement/intents"),
+      readWalletChoice(session.user.id).catch(() => null),
     ]);
     if (owner.current !== token) return;
+    const preferred = w.find((wallet) => wallet.id === preference?.id);
+    if (preferred && preference && selectedNetwork.current === null) {
+      setConnectorChoice(
+        preference.method === "injected" && browserWalletAvailable()
+          ? "injected"
+          : "walletconnect",
+      );
+      preferredApp.current =
+        preference.method === "metamask" ? "metamask" : "walletconnect";
+      setUseMetaMask(preferredApp.current === "metamask");
+    }
     setLinks(w);
     setRecords(m);
     setHistory(
@@ -306,7 +330,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     if (!link || !w.some((wallet) => wallet.id === link.id)) {
       const saved =
         selectedNetwork.current === null
-          ? w[0]
+          ? (preferred ?? w[0])
           : w.find((wallet) => wallet.chain_id === selectedNetwork.current);
       setLink(saved ?? null);
       if (saved) setChainId(saved.chain_id);
@@ -320,6 +344,9 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   useEffect(() => {
     if (walletOwner.current !== (session?.user.id || null)) {
       selectedNetwork.current = null;
+      preferredApp.current = "walletconnect";
+      setUseMetaMask(false);
+      setConnectorChoice("walletconnect");
       setName("");
       setDescription("");
       setMediaId("");
@@ -349,7 +376,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     setRecipient("");
     setAmount("");
     setPairUri("");
-    setConnected(false);
+    setConnected(!!currentWallet());
     const token = owner.current;
     void loadAccount().catch((e) => {
       if (owner.current === token) setError(walletErrorMessage(e));
@@ -369,7 +396,24 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     )
       setChainId(initialMintNetwork(config, kind));
   }, [config, kind, link, pending, intent, connected, busy, sheet]);
+  useEffect(() => {
+    if (!session || !activeLink || view !== "vault") return;
+    let active = true;
+    const token = session.access_token;
+    void api<Balances>("/api/web3/wallets/" + activeLink.id + "/balances")
+      .then((latest) => {
+        if (active && owner.current === token) setBalance(latest);
+      })
+      .catch(() => {
+        if (active && owner.current === token)
+          setNotice("Couldn’t refresh assets. Tap Sync to retry.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [session?.access_token, activeLink?.id, view, intent?.status]);
   function chooseChain(c: Chain) {
+    setConsent(false);
     selectedNetwork.current = c.id;
     setChainId(c.id);
     setLink(links.find((w) => w.chain_id === c.id) || null);
@@ -413,6 +457,13 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     });
     if (owner.current !== token) return;
     setLink(verified);
+    void saveWalletChoice(session.user.id, {
+      id: verified.id,
+      method: method === "injected" ? method : preferredApp.current,
+    }).catch(() => {});
+    setUseMetaMask(
+      method !== "injected" && preferredApp.current === "metamask",
+    );
     setLinks((prev) => [verified, ...prev.filter((l) => l.id !== verified.id)]);
     setSheet(null);
     setNotice("Wallet linked.");
@@ -495,6 +546,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
       id = record.id;
     }
     const prepared = await api<Intent>("/api/web3/intents", {
+      fee_review: "test-fees-v1",
       request_id: Crypto.randomUUID(),
       wallet_id: activeLink.id,
       kind,
@@ -515,6 +567,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
         : `/api/web3/intents/${value.intentId}/submit`,
       { tx_hash: value.hash },
     );
+    if (owner.current !== token) return;
     setIntent(updated);
     setHistory((prev) => [updated, ...prev.filter((i) => i.id !== updated.id)]);
     if (
@@ -563,6 +616,46 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
       throw new Error(
         "Verify your previous transaction before signing another.",
       );
+    if (
+      !activeLink ||
+      !linkedConnection ||
+      activeLink.address.toLowerCase() !==
+        intent.transaction.from.toLowerCase() ||
+      chainId !== intent.chain_id
+    )
+      throw new Error(
+        "Reconnect your verified wallet before preparing a mint.",
+      );
+    const fee = intent.summary.service_fee_units;
+    const expectedKey =
+      intent.kind === "mint_nft"
+        ? "collectibles"
+        : intent.kind === "create_token"
+          ? "factory"
+          : intent.kind === "tip"
+            ? "tips"
+            : ["reward_deposit", "reward_approve"].includes(intent.kind)
+              ? "rewards"
+              : null;
+    if (expectedKey && chain?.test_fees?.[expectedKey] && fee === undefined)
+      throw new Error("Refresh the transaction and review the fee.");
+    if (fee !== undefined) {
+      if (!expectedKey)
+        throw new Error("This transaction cannot include a fee.");
+      const key = expectedKey;
+      if (
+        !chain?.contracts?.[key] ||
+        !chain.fee_recipient ||
+        chain.fee_recipient.toLowerCase() !==
+          String(intent.summary.service_fee_recipient).toLowerCase() ||
+        chain.test_fees?.[key] !== intent.summary.service_fee_rate ||
+        chain.contracts[key].toLowerCase() !==
+          String(intent.summary.review_contract).toLowerCase()
+      )
+        throw new Error(
+          "The transaction network does not match your wallet’s selected network.",
+        );
+    }
     const hash = await sendWalletTransaction(intent);
     const value: Pending = {
       intentId: intent.id,
@@ -603,6 +696,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
     if (!Number.isFinite(bps) || bps < 0 || bps > 5000)
       throw new Error("Curator split must be between 0 and 50%.");
     const prepared = await api<Intent>("/api/web3/intents", {
+      fee_review: "test-fees-v1",
       request_id: Crypto.randomUUID(),
       wallet_id: activeLink.id,
       ...transfer,
@@ -644,6 +738,34 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
   const ownedMedia = data.drafts.filter((item) =>
     sourceMintItem(item, session?.user.id, false),
   );
+  useEffect(() => {
+    if (
+      !pending ||
+      !session ||
+      busy ||
+      intent?.id !== pending.intentId ||
+      !["pending", "submitted"].includes(intent.status)
+    )
+      return;
+    let active = true;
+    let count = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const token = session.access_token;
+    const check = async () => {
+      if (!active || token !== owner.current) return;
+      try {
+        await verifyPending(pending);
+      } catch {
+        return;
+      }
+      if (active && ++count < 10) timer = setTimeout(check, 12000);
+    };
+    timer = setTimeout(check, 12000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [pending?.hash, session?.access_token, busy, intent?.id]);
   const connectionNeeded = step === 2 && !linkedConnection;
   const primaryDisabled =
     busy ||
@@ -1011,9 +1133,23 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       <View style={styles.between}>
                         <Text style={s.label}>{name}</Text>
                         <Text style={s.chip}>
-                          {kind === "mint_nft" ? "Collectible" : "Creator token"}
+                          {kind === "mint_nft"
+                            ? "Collectible"
+                            : "Creator token"}
                         </Text>
                       </View>
+                      {activeLink && (
+                        <Text style={s.hint}>
+                          To {shortAddress(activeLink.address)} · {chain?.name}
+                        </Text>
+                      )}
+                      <Text style={s.hint}>
+                        {mintFee
+                          ? "Ziipa fee · " +
+                            units(mintFee, 18, 18) +
+                            " test ETH + network gas"
+                          : "Network gas only"}
+                      </Text>
                       <Input
                         label="Description"
                         value={description}
@@ -1183,7 +1319,11 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                             : "I have rights to this media and approve permanent public storage."}
                         </Text>
                         <InfoTip
-                          title={localMediaStorage ? "local storage" : "public storage"}
+                          title={
+                            localMediaStorage
+                              ? "local storage"
+                              : "public storage"
+                          }
                           content={
                             localMediaStorage
                               ? "Your media stays in local storage."
@@ -1322,6 +1462,14 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                       accessibilityRole="button"
                       key={w.id}
                       onPress={() => {
+                        if (session)
+                          void saveWalletChoice(session.user.id, {
+                            id: w.id,
+                            method:
+                              connectorChoice === "injected"
+                                ? connectorChoice
+                                : preferredApp.current,
+                          }).catch(() => {});
                         selectedNetwork.current = w.chain_id;
                         setLink(w);
                         setChainId(w.chain_id);
@@ -1339,8 +1487,9 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                     >
                       <Text style={s.micro}>
                         {shortAddress(w.address)} ·{" "}
-                        {config?.chains.find((network) => network.id === w.chain_id)
-                          ?.name ?? w.chain_id}
+                        {config?.chains.find(
+                          (network) => network.id === w.chain_id,
+                        )?.name ?? w.chain_id}
                       </Text>
                     </Pressable>
                   ))}
@@ -1445,7 +1594,11 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                     <View style={s.asset} key={n.token_id}>
                       <Hexagon color="#BE99FB" size={31} />
                       <View style={{ flex: 1, gap: 5 }}>
-                        <Text style={s.label}>Ziipa #{n.token_id}</Text>
+                        <Text style={s.label}>
+                          {records.find((m) => m.uri === n.uri)?.document
+                            .name || "Ziipa"}{" "}
+                          #{n.token_id}
+                        </Text>
                         <Text style={s.hint} numberOfLines={1}>
                           {n.uri}
                         </Text>
@@ -1498,9 +1651,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                     </Text>
                   )}
                   {balance && balance.collectibles.length >= 20 && (
-                    <Text style={s.hint}>
-                      Showing up to 20 collectibles.
-                    </Text>
+                    <Text style={s.hint}>Showing up to 20 collectibles.</Text>
                   )}
                 </>
               )}
@@ -1603,6 +1754,10 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                         `/api/web3/wallets/${activeLink.id}/unlink`,
                         {},
                       );
+                      if (session)
+                        await saveWalletChoice(session.user.id, null).catch(
+                          () => {},
+                        );
                       await disconnectWallet();
                       setLink(null);
                       setBalance(null);
@@ -1782,32 +1937,32 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
               <Action
                 title="Open MetaMask"
                 disabled={!pairUri}
-                onPress={() =>
+                onPress={() => {
+                  preferredApp.current = "metamask";
+                  setUseMetaMask(true);
                   void Linking.openURL(metaMaskPairingLink(pairUri)).catch(() =>
                     setError(
                       "Install MetaMask or scan the code with another wallet.",
                     ),
-                  )
-                }
+                  );
+                }}
               />
               <Action
                 title="Open wallet app"
-                onPress={() =>
+                onPress={() => {
+                  preferredApp.current = "walletconnect";
+                  setUseMetaMask(false);
                   void Linking.openURL(pairUri).catch(() =>
-                    setError(
-                      "Open a compatible wallet or scan the code.",
-                    ),
-                  )
-                }
+                    setError("Open a compatible wallet or scan the code."),
+                  );
+                }}
               />
               <Action
                 secondary
                 title="Copy connection link"
                 onPress={() => void Clipboard.setStringAsync(pairUri)}
               />
-              <Text style={s.hint}>
-                Approve the connection in your wallet.
-              </Text>
+              <Text style={s.hint}>Approve the connection in your wallet.</Text>
             </>
           )}
           {sheet === "ownership" && (
@@ -1815,16 +1970,18 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
               <Text style={s.hint}>
                 Sign the ownership message in your wallet to link your address.
               </Text>
-              <Action
-                title="Open MetaMask"
-                onPress={() =>
-                  void Linking.openURL("metamask://").catch(() =>
-                    setError(
-                      "Open your connected wallet to approve the ownership message.",
-                    ),
-                  )
-                }
-              />
+              {useMetaMask && (
+                <Action
+                  title="Open MetaMask"
+                  onPress={() =>
+                    void Linking.openURL("metamask://").catch(() =>
+                      setError(
+                        "Open your connected wallet to approve the ownership message.",
+                      ),
+                    )
+                  }
+                />
+              )}
               {!!error && <Notice error text={error} />}
             </>
           )}
@@ -1837,20 +1994,88 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                 <Text style={s.hint}>{intent.status}</Text>
               </View>
               {intentChain && <Text style={s.hint}>{intentChain.name}</Text>}
-              {Object.entries(intent.summary).map(([key, value]) => (
-                <View key={key} style={{ gap: 4 }}>
-                  <Text style={s.micro}>
-                    {key === "estimated_fee_wei"
-                      ? "Estimated network fee"
-                      : key.replaceAll("_", " ").toUpperCase()}
+              {intent.summary.service_fee_units !== undefined && (
+                <View style={s.card}>
+                  <Text style={s.label}>
+                    {intent.kind === "reward_approve"
+                      ? "Token allowance"
+                      : "Wallet total"}
                   </Text>
-                  <Text selectable style={s.label}>
-                    {key === "estimated_fee_wei"
-                      ? `${units(String(value), 18, 10)} ETH`
-                      : String(value)}
+                  {[
+                    [
+                      "principal_units",
+                      intent.kind === "tip" ? "Tip" : "Pool funding",
+                    ],
+                    [
+                      "service_fee_units",
+                      intent.kind === "reward_approve"
+                        ? "Ziipa fee on deposit (1%)"
+                        : intent.kind === "tip" ||
+                            intent.kind === "reward_deposit"
+                          ? "Ziipa fee (1%)"
+                          : "Ziipa fee",
+                    ],
+                    [
+                      "total_units",
+                      intent.kind === "reward_approve"
+                        ? "Approve up to"
+                        : "Total before gas",
+                    ],
+                  ].map(([key, label]) =>
+                    key === "principal_units" &&
+                    intent.summary[key] === "0" ? null : (
+                      <View style={styles.between} key={key}>
+                        <Text style={s.hint}>{label}</Text>
+                        <Text selectable style={s.label}>
+                          {units(String(intent.summary[key]), 18, 18)}{" "}
+                          {intent.kind.startsWith("reward_")
+                            ? intent.summary.symbol
+                            : "Sepolia ETH"}
+                        </Text>
+                      </View>
+                    ),
+                  )}
+                  {intent.kind === "reward_approve" && (
+                    <Text style={s.hint}>
+                      Funding needs a separate approval. No tokens move now.
+                    </Text>
+                  )}
+                  <Text style={s.micro}>ZIIPA FEE RECIPIENT</Text>
+                  <Text selectable style={s.hint}>
+                    {intent.summary.service_fee_recipient}
                   </Text>
                 </View>
-              ))}
+              )}
+              {Object.entries(intent.summary)
+                .filter(
+                  ([key]) =>
+                    !key.startsWith("service_fee_") &&
+                    ![
+                      "principal_units",
+                      "total_units",
+                      "review_contract",
+                      "amount_units",
+                      "next_step",
+                    ].includes(key) &&
+                    !(
+                      key === "amount" &&
+                      intent.summary.service_fee_units !== undefined
+                    ),
+                )
+                .map(([key, value]) => (
+                  <View key={key} style={{ gap: 4 }}>
+                    <Text style={s.micro}>
+                      {key === "estimated_fee_wei"
+                        ? "Estimated network fee"
+                        : key.replaceAll("_", " ").toUpperCase()}
+                    </Text>
+                    <Text selectable style={s.label}>
+                      {key === "estimated_fee_wei"
+                        ? `${units(String(value), 18, 18)} ETH`
+                        : String(value)}
+                    </Text>
+                  </View>
+                ))}
               <Text style={s.micro}>TRANSACTION DESTINATION / CONTRACT</Text>
               <Text selectable style={s.hint}>
                 {intent.transaction.to}
@@ -1864,9 +2089,22 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                 </>
               )}
               {intent.result.token_id && (
-                <Text style={s.label}>
-                  Collectible #{intent.result.token_id}
-                </Text>
+                <View style={s.card}>
+                  <Text style={s.label}>
+                    Collectible #{intent.result.token_id}
+                  </Text>
+                  <Text style={s.hint}>
+                    Minted to {shortAddress(intent.transaction.from)}
+                  </Text>
+                  <Action
+                    title="View assets"
+                    onPress={() => {
+                      setSheet(null);
+                      setView("vault");
+                      setTab("Assets");
+                    }}
+                  />
+                </View>
               )}
               {intent.result.token_address && (
                 <Text selectable style={s.hint}>
@@ -1878,7 +2116,7 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                 style={s.micro}
                 help={`${networkHelp} Review the final network fee in your wallet before approving.`}
               />
-              {busy && (
+              {busy && useMetaMask && (
                 <Action
                   secondary
                   title="Open MetaMask to approve"
@@ -1898,7 +2136,9 @@ function FullWalletScreen({ navigation, initialItem }: Props) {
                   disabled={!!pending}
                   onPress={() => void run(approve)}
                 />
-              ) : intent.tx_hash ? (
+              ) : intent.tx_hash &&
+                intent.status !== "confirmed" &&
+                intent.status !== "reverted" ? (
                 <Action
                   secondary
                   title="Verify on-chain status"

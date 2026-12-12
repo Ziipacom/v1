@@ -6,6 +6,8 @@ export type Chain = {
   confirmations: number;
   deployed: boolean;
   contracts: Record<string, string>;
+  test_fees?: Record<string, string>;
+  fee_recipient?: string;
 };
 export type WalletConfig = {
   testnet_only: boolean;
@@ -103,4 +105,24 @@ export function units(value: string, decimals = 18, precision = 6) {
 }
 export function shortAddress(value: string) {
   return value.length > 16 ? value.slice(0, 6) + "…" + value.slice(-4) : value;
+}
+
+export type WalletPreference = {
+  id: string;
+  method: "walletconnect" | "metamask" | "injected";
+};
+export function parseWalletPreference(
+  raw: string | null,
+): WalletPreference | null {
+  if (!raw) return null;
+  try {
+    const { id, method } = JSON.parse(raw);
+    if (
+      typeof id === "string" &&
+      /^[a-f0-9-]{36}$/i.test(id) &&
+      ["walletconnect", "metamask", "injected"].includes(method)
+    )
+      return { id, method };
+  } catch {}
+  return null;
 }

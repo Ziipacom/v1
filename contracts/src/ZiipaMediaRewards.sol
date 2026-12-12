@@ -9,7 +9,7 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 /// @notice Creator-funded ERC20 media rewards. No operator custody, minting, or admin key.
 /// @dev Only standard fixed-balance tokens are supported. Published reservations never expire
 ///      and cannot be replaced or reclaimed, even by their creator. Testnet demo only in Ziipa.
-contract ZiipaMediaRewards is ReentrancyGuard {
+abstract contract MediaRewardsCore is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     uint256 public constant MAX_DEPOSIT = 1_000_000_000 ether;
@@ -46,7 +46,7 @@ contract ZiipaMediaRewards is ReentrancyGuard {
     event Withdrawn(address indexed owner, address indexed token, uint256 amount);
 
     /// @notice Deposit approved tokens into the caller's pool. A transfer cannot credit another creator.
-    function deposit(address token, uint256 amount) external nonReentrant {
+    function _deposit(address token, uint256 amount) internal {
         if (token == address(0) || token.code.length == 0) revert InvalidToken();
         if (amount == 0 || amount > MAX_DEPOSIT) revert InvalidAmount();
         IERC20 asset = IERC20(token);
@@ -125,5 +125,11 @@ contract ZiipaMediaRewards is ReentrancyGuard {
             || recipientAfter < recipientBefore || recipientAfter - recipientBefore != amount) {
             revert UnsupportedTokenTransfer();
         }
+    }
+}
+
+contract ZiipaMediaRewards is MediaRewardsCore {
+    function deposit(address token, uint256 amount) external nonReentrant {
+        _deposit(token, amount);
     }
 }

@@ -87,6 +87,7 @@ class MetadataInput(BaseModel):
 
 
 class IntentInput(BaseModel):
+    fee_review: Literal['test-fees-v1'] | None = None
     request_id: uuid.UUID
     wallet_id: uuid.UUID
     kind: Literal['mint_nft', 'create_token', 'tip', 'send_native', 'send_token', 'send_nft']
@@ -118,7 +119,7 @@ def wallet_json(row):
 
 
 def metadata_json(row):
-    return dict(id=row.id, uri=row.uri, sha256=row.sha256, document=row.document, public=svc.config.ipfs_public)
+    return dict(id=row.id, uri=row.uri, sha256=row.sha256, document=row.document, public=bool(svc.config.ipfs_public or svc.config.pinata_jwt))
 
 
 def intent_json(row):
@@ -131,7 +132,9 @@ def configuration():
                'pinata_ipfs' if svc.config.pinata_jwt else 'local_ipfs')
     return {'testnet_only': True, 'storage': storage,
             'chains': [{**c, 'deployed': all(k in svc.registry(c['id']) for k in ('collectibles','factory','tips')),
-                        'contracts': {k:v['address'] for k,v in svc.registry(c['id']).items()}} for c in svc.chains()],
+                        'contracts': {k:v['address'] for k,v in svc.registry(c['id']).items()},
+                        'test_fees': {k:str(v['test_fee_rate']) for k,v in svc.registry(c['id']).items() if 'test_fee_rate' in v},
+                        'fee_recipient': svc.config.web3_test_fee_treasury if c['id'] in (11155111,31337) else ''} for c in svc.chains()],
             'wallet_types': ['EVM externally owned accounts'], 'inventory_scope':'Ziipa collection and tracked factory tokens'}
 
 
@@ -197,7 +200,7 @@ def verify(data: ProofInput, user: User = Depends(current_user), session: Sessio
 
 @router.get('/wallets')
 def wallets(user: User = Depends(current_user), session: Session = Depends(db)):
-    return [wallet_json(r) for r in session.scalars(select(WalletLink).where(WalletLink.owner_id == user.id))]
+    return [wallet_json(r) for r in session.scalars(select(WalletLink).where(WalletLink.owner_id == user.id).order_by(WalletLink.verified_at.desc()))]
 
 
 @router.post('/wallets/{wallet_id}/unlink', dependencies=[Depends(guard)])
@@ -283,7 +286,9 @@ def build_intent(data, wallet, user, session, w3):
             c = svc.contract(w3, chain_id, 'factory')
             fn = c.functions.createToken(meta.document['name'], data.symbol, int(data.supply)*10**18, meta.uri)
             summary.update(symbol=data.symbol, supply=data.supply)
-        tx.update(to=c.address, data=fn._encode_transaction_data())
+        category = 'collectibles' if data.kind == 'mint_nft' else 'factory'
+        summary.update(svc.service_charge(chain_id, category, c, data.fee_review))
+        tx.update(to=c.address, data=fn._encode_transaction_data(), value=hex(int(summary.get('service_fee_units', 0))))
     else:
         recipient = svc.address(data.recipient)
         summary['recipient'] = recipient
@@ -307,7 +312,11 @@ def build_intent(data, wallet, user, session, w3):
             elif data.kind == 'tip':
                 curator = svc.address(data.curator) if data.curator_bps else svc.ZERO
                 c = svc.contract(w3, chain_id, 'tips')
-                tx.update(to=c.address, value=hex(amount), data=c.functions.tip(recipient,curator,data.curator_bps)._encode_transaction_data())
+                quote = svc.service_charge(chain_id, 'tips', c, data.fee_review, amount)
+                fn = (c.functions.tipWithFee(recipient, curator, data.curator_bps, amount) if quote
+                      else c.functions.tip(recipient, curator, data.curator_bps))
+                summary.update(quote)
+                tx.update(to=c.address, value=hex(amount + int(quote.get('service_fee_units', 0))), data=fn._encode_transaction_data())
                 summary.update(curator=curator, curator_bps=data.curator_bps, symbol='ETH')
             else:
                 tx.update(to=recipient, value=hex(amount))
@@ -368,11 +377,24 @@ def reconcile(row, w3, tx_hash):
         return
     if row.kind in ('mint_nft','create_token'):
         c = svc.contract(w3, row.chain_id, 'collectibles' if row.kind == 'mint_nft' else 'factory')
+        svc.verify_service_charge(row, c, receipt)
         event = c.events.Created() if row.kind == 'mint_nft' else c.events.TokenCreated()
         logs = [l for l in event.process_receipt(receipt, errors=DISCARD) if l['address'].lower() == c.address.lower()]
         if len(logs) != 1 or logs[0]['args']['creator'].lower() != row.address.lower() or logs[0]['args']['uri'] != row.summary['metadata_uri']:
             raise HTTPException(422, 'Expected mint event was not found. No asset was credited.')
         row.result = {**row.result, **({'token_id':str(logs[0]['args']['tokenId']), 'contract':c.address} if row.kind == 'mint_nft' else {'token_address':logs[0]['args']['token']})}
+    if row.kind == 'tip' and 'service_fee_units' in row.summary:
+        c = svc.contract(w3, row.chain_id, 'tips')
+        svc.verify_service_charge(row, c, receipt)
+        tips = [l['args'] for l in c.events.Tipped().process_receipt(receipt, errors=DISCARD)
+                if l['address'].lower() == c.address.lower()]
+        principal = int(row.summary['principal_units'])
+        if (len(tips) != 1 or tips[0]['sender'].lower() != row.address.lower()
+                or tips[0]['creator'].lower() != row.summary['recipient'].lower()
+                or tips[0]['curator'].lower() != row.summary['curator'].lower()
+                or tips[0]['amount'] != principal
+                or tips[0]['curatorAmount'] != principal * row.summary['curator_bps'] // 10000):
+            raise HTTPException(422, 'Tip receipt does not match the approved split.')
     row.status = 'confirmed'
 
 

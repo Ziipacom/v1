@@ -398,6 +398,7 @@ export function MediaRewards({
         request_id: Crypto.randomUUID(),
         wallet_id: verified.id,
         amount: fundAmount.trim(),
+        fee_review: "test-fees-v1",
       },
     );
     if (owner.current !== token) return;

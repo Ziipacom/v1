@@ -155,7 +155,7 @@ function harness(mintReady = true, { fromWallet = false, canGoBack = false } = {
       if (name === "../lib/wallet-readiness") return readiness;
       if (name === "../lib/wallet-types") return walletTypes;
       if (name === "../lib/wallet-pending")
-        return { readPending: async () => null };
+        return { readPending: async () => null, readWalletChoice: async () => null, saveWalletChoice: async () => {} };
       if (name === "../lib/editor-source")
         return { sourceMintItem: (value: any) => value };
       if (name === "../lib/rewards-types")

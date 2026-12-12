@@ -97,6 +97,7 @@ class IntentInput(Input):
 
 
 class FundingInput(IntentInput):
+    fee_review: str | None = Field(default=None, pattern=r'^test-fees-v1$')
     amount: str = Field(pattern=r'^(0|[1-9][0-9]{0,9})(\.[0-9]{1,18})?$')
 
 
@@ -271,15 +272,20 @@ def fund(program_id: uuid.UUID, data: FundingInput, user: User = Depends(current
     amount = units(data.amount)
     def prepare():
         w3, rewards, token = _contracts(wallet, program.token_address)
-        if token.functions.balanceOf(wallet.address).call() < amount:
+        quote = svc.service_charge(wallet.chain_id, 'rewards', rewards, data.fee_review, amount, token.address)
+        if quote and quote['service_fee_recipient'].lower() == wallet.address.lower():
+            raise HTTPException(409, 'Choose a separate creator wallet to fund rewards.')
+        total = amount + int(quote.get('service_fee_units', 0))
+        if token.functions.balanceOf(wallet.address).call() < total:
             raise HTTPException(409, 'The creator wallet does not hold enough tokens to fund this amount')
         allowance = token.functions.allowance(wallet.address, rewards.address).call()
         summary = {'program_id': program.id, 'name': program.name, 'symbol': program.token.get('symbol', ''),
                    'token_address': token.address, 'amount': tokens(amount), 'amount_units': str(amount), 'pool_contract': rewards.address}
-        if allowance < amount:
+        summary.update(quote)
+        if allowance < total or (quote and allowance != total):
             summary['next_step'] = 'Confirm this exact token allowance, then prepare funding again with a new request ID.'
             return _prepare_tx(session, data, digest, wallet, 'reward_approve', token,
-                token.functions.approve(rewards.address, amount), w3, summary, program_id=program.id)
+                token.functions.approve(rewards.address, total), w3, summary, program_id=program.id)
         return _prepare_tx(session, data, digest, wallet, 'reward_deposit', rewards,
             rewards.functions.deposit(token.address, amount), w3, summary, program_id=program.id)
     row = _rpc_action(prepare)
@@ -581,9 +587,10 @@ def _reconcile(session, row, w3, tx_hash):
                         token = token_contract(w3, row.chain_id, row.summary['token_address'])
                         event = _event(receipt, token, 'Approval')
                         if (event['owner'].lower() != row.address.lower() or event['spender'].lower() != rewards.address.lower()
-                                or int(event['value']) != amount):
+                                or int(event['value']) != int(row.summary.get('total_units', amount))):
                             raise HTTPException(422, 'Token allowance event did not match the reviewed approval')
                     elif row.kind == 'reward_deposit':
+                        svc.verify_service_charge(row, rewards, receipt)
                         event = _event(receipt, rewards, 'Deposited')
                         if (event['owner'].lower() != row.address.lower() or event['token'].lower() != row.summary['token_address'].lower()
                                 or int(event['amount']) != amount):

@@ -61,4 +61,104 @@ export function assertWalletIntent(
     throw new Error(
       "The transaction network does not match your wallet’s selected network.",
     );
+
+  if (intent.summary?.service_fee_units !== undefined) checkFeeReview(intent);
+}
+
+function checkFeeReview(intent: Intent) {
+  const { kind, chain_id, transaction: tx, summary: q } = intent;
+  const fail = (): never => {
+    throw new Error("Wallet payment does not match the fee review.");
+  };
+  if (![31337, 11155111].includes(chain_id)) fail();
+  function address(v: unknown) {
+    if (
+      typeof v !== "string" ||
+      !/^0x[0-9a-f]{40}$/i.test(v) ||
+      /^0x0{40}$/i.test(v)
+    )
+      return fail();
+    return v.toLowerCase();
+  }
+  function units(v: unknown) {
+    if (typeof v !== "string" || !/^(0|[1-9][0-9]{0,77})$/.test(v))
+      return fail();
+    return BigInt(v);
+  }
+  const fee = units(q.service_fee_units),
+    rate = units(q.service_fee_rate),
+    principal = units(q.principal_units);
+  const total = units(q.total_units),
+    target = address(q.review_contract),
+    data = tx.data.toLowerCase();
+  if (
+    address(q.sender) !== address(tx.from) ||
+    address(q.service_fee_recipient) === target ||
+    total !== principal + fee ||
+    !/^0x[0-9a-f]+$/i.test(tx.value)
+  )
+    fail();
+  const reward = kind === "reward_deposit" || kind === "reward_approve";
+  const fixed = kind === "mint_nft" || kind === "create_token";
+  const amount = BigInt(tx.value);
+  if (rate !== (fixed ? BigInt("10000000000000") : BigInt(100))) fail();
+  if (
+    fixed
+      ? principal !== BigInt(0) || fee !== rate
+      : principal <= BigInt(0) || fee !== (principal * rate) / BigInt(10000)
+  )
+    fail();
+  const word = (i: number) => data.slice(10 + i * 64, 74 + i * 64);
+  const wordAddress = (v: unknown) => address(v).slice(2).padStart(64, "0");
+  if (reward) {
+    const token = address(q.token_address);
+    if (
+      amount !== BigInt(0) ||
+      address(q.service_fee_asset) !== token ||
+      address(q.pool_contract) !== target ||
+      data.length !== 138 ||
+      units(q.amount_units) !== principal
+    )
+      fail();
+    if (kind === "reward_approve") {
+      if (
+        address(tx.to) !== token ||
+        !data.startsWith("0x095ea7b3") ||
+        word(0) !== wordAddress(target) ||
+        BigInt("0x" + word(1)) !== total
+      )
+        fail();
+    } else if (
+      address(tx.to) !== target ||
+      !data.startsWith("0x47e7ef24") ||
+      word(0) !== wordAddress(token) ||
+      BigInt("0x" + word(1)) !== principal
+    )
+      fail();
+    return;
+  }
+  if (
+    !/^0x0{40}$/i.test(String(q.service_fee_asset)) ||
+    address(tx.to) !== target ||
+    amount !== total
+  )
+    fail();
+  if (kind === "tip") {
+    const bps = units(String(q.curator_bps));
+    if (
+      data.length !== 266 ||
+      !data.startsWith("0x0443c853") ||
+      word(0) !== wordAddress(q.recipient) ||
+      word(1) !==
+        (bps === BigInt(0) ? "0".repeat(64) : wordAddress(q.curator)) ||
+      BigInt("0x" + word(2)) !== bps ||
+      bps > BigInt(5000) ||
+      BigInt("0x" + word(3)) !== principal
+    )
+      fail();
+  } else if (
+    !fixed ||
+    !data.startsWith(kind === "mint_nft" ? "0xcbbb20a4" : "0x322caed1")
+  )
+    fail();
 }
