@@ -40,7 +40,15 @@ const worlds = [
 const faqs = [
   [
     'What is Ziipa?',
-    'Ziipa brings media discovery and creator tools into one space. Browse collections, publish your own media, and build feeds around what you want to see.',
+    'Ziipa brings a video editor, an AI assistant and a content calendar together. Share your work, discover creators and build your own feeds.',
+  ],
+  [
+    'What can I ask Ziipa to do?',
+    'Ask for a release plan, search your library or start a project. You can review proposed changes before they run.',
+  ],
+  [
+    'Can I schedule a release?',
+    'Use your calendar to plan a post or live event. You can set a private reminder when you save media and review each post before publishing to a supported account.',
   ],
   [
     'How do I get started?',
@@ -106,15 +114,14 @@ export default function LandingPage() {
       <section className="zl-hero zl-container" id="main-content">
         <div className="zl-hero-copy">
           <span className="zl-eyebrow">
-            <i /> ONE WORLD. ENDLESS POSSIBILITIES.
+            <i /> ASK ZIIPA
           </span>
           <h1>
-            More than a feed.
-            <br />A world <em>of yours.</em>
+            Your personal<br />
+            <em>Media OS.</em>
           </h1>
           <p>
-            Discover video, music, and games. Create and share your own media
-            from Ziipa Studio.
+            Edit your video, build a soundtrack and plan your premiere. Ask Ziipa for ideas and automate reminders on your creator calendar.
           </p>
           <div className="zl-hero-actions">
             <Link className="zl-button" href="/portal?mode=register">

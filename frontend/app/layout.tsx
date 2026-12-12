@@ -2,30 +2,32 @@ import type { Metadata } from 'next';
 import './globals.css';
 import { PlatformNotice } from '@/components/platform-notice';
 export const metadata: Metadata = {
-  title: 'Ziipa — More than a feed. A world of yours.',
+  title: 'Ziipa – Video Editor, Content Planner & Personal Media OS',
   description:
-    'Discover video, music, and games. Create, edit, and share your media in Ziipa Studio.',
+    'Edit clips, add music and plan posts with Ask Ziipa. Your personal Media OS connects a creator calendar, automated reminders and publishing tools.',
   icons: { icon: { url: '/brand/ziipa-favicon.png', type: 'image/png', sizes: '1080x1080' } },
   metadataBase: new URL('https://ziipa.com'),
   openGraph: {
-    title: 'Ziipa — More than a feed. A world of yours.',
+    title: 'Ziipa – Video Editor, Content Planner & Personal Media OS',
     description:
-      'Discover video, music, and games. Create, edit, and share your media in Ziipa Studio.',
+      'Edit clips, add music and plan posts with Ask Ziipa. Your personal Media OS connects a creator calendar, automated reminders and publishing tools.',
     type: 'website',
+    siteName: 'Ziipa',
     images: [
       {
-        url: '/brand/ziipa-logo.png',
-        width: 9446,
-        height: 3104,
+        url: '/brand/ziipa-media-os.jpg',
+        width: 1200,
+        height: 630,
+        alt: 'Ziipa – Your personal Media OS',
       },
     ],
   },
   twitter: {
-    card: 'summary',
-    title: 'Ziipa — More than a feed. A world of yours.',
+    card: 'summary_large_image',
+    title: 'Ziipa – Video Editor, Content Planner & Personal Media OS',
     description:
-      'Create, edit, and share your media in Ziipa Studio.',
-    images: ['/brand/ziipa-logo.png'],
+      'Edit clips, add music and plan posts with Ask Ziipa. Your personal Media OS connects a creator calendar, automated reminders and publishing tools.',
+    images: ['/brand/ziipa-media-os.jpg'],
   },
 };
 export default function RootLayout({
