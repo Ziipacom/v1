@@ -37,7 +37,7 @@ def validate_hosted_settings():
 
 
 def run_worker(stop, *, once=False, coordinator=cache, session_factory=SessionLocal,
-               claim=claim_job, process=process_job, clock=time.monotonic):
+               claim=claim_job, process=process_job, clock=time.monotonic, wake=None):
     identity = str(uuid.uuid4())
     seen = object()
     next_reconcile = 0.0
@@ -69,7 +69,12 @@ def run_worker(stop, *, once=False, coordinator=cache, session_factory=SessionLo
             if once:
                 break
             if not claimed:
-                stop.wait(config.poll_seconds)
+                if wake is None:
+                    stop.wait(config.poll_seconds)
+                elif wake.wait(config.poll_seconds):
+                    wake.clear()
+                    # A local commit also wakes this scan during a Redis hint outage.
+                    next_reconcile = 0.0
     finally:
         # A rolling deploy may already have installed a replacement heartbeat.
         try:

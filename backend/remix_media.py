@@ -132,7 +132,7 @@ def render_remix(snapshot: dict, work: Path):
     filters = ';'.join(graph)
     (work / 'filters.txt').write_text(filters, encoding='utf-8')
     command += ['-filter_complex_threads', '1', '-filter_complex', filters, '-map', '[vout]', '-map', '[aout]',
-                '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-tune', 'zerolatency', '-crf', '23',
+                '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast' if config.hosted else 'veryfast', '-tune', 'zerolatency', '-crf', '23',
                 '-x264-params', 'rc-lookahead=0:sync-lookahead=0:mbtree=0:ref=1:threads=1',
                 '-maxrate', '1800k', '-bufsize', '3600k', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000',
                 '-t', f'{length:.6f}', '-fs', str(MAX_OUTPUT_BYTES), '-map_metadata', '-1', '-map_chapters', '-1',

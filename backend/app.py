@@ -174,8 +174,9 @@ async def lifespan(app):
     if settings.environment.lower() in {'development', 'test'}:
         Base.metadata.create_all(engine)
     from hosted_automation import automation
+    from hosted_renderer import rendering
     try:
-        async with automation(app):
+        async with automation(app), rendering():
             yield
     finally:
         cache.close()

@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import textwrap
 import time
 import unicodedata
@@ -35,6 +36,7 @@ from timeline_edit import EFFECT_FILTERS, checked_timeline
 
 class RenderSettings(BaseSettings):
     enabled: bool = False
+    hosted: bool = False
     ffmpeg: str = 'ffmpeg'
     ffprobe: str = 'ffprobe'
     font: str = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
@@ -103,6 +105,9 @@ class OverlayLayoutError(RuntimeError):
     """Only fixed, user-actionable overlay messages may reach job receipts."""
 
 
+LOCAL_WAKE = threading.Event()
+
+
 def notify_worker():
     # Only a wake hint. The committed database job and recovery scan remain
     # authoritative if Redis restarts or this best-effort signal is lost.
@@ -110,6 +115,9 @@ def notify_worker():
         cache.set(WAKE_KEY, secrets.token_urlsafe(16))
     except RedisError:
         pass
+    finally:
+        if config.hosted:
+            LOCAL_WAKE.set()
 
 
 class RenderJob(Base):
@@ -298,11 +306,16 @@ def _run(command, cwd: Path, timeout: float):
     """No shell, no network protocols, bounded logs and explicit process timeout."""
     # Cgroup CPU quotas do not change the host CPU count seen by libavfilter
     # (including internal source graphs). Prevent host-sized implicit pools.
-    command = [command[0], '-cpucount', '2', *command[1:]]
+    command = [command[0], '-cpucount', '1' if config.hosted else '2', *command[1:]]
+    if config.hosted:
+        # A threaded API must never execute Python callbacks after fork.
+        # prlimit execs FFmpeg directly and preserves the same hard limits.
+        from hosted_renderer import bounded_command
+        command = bounded_command(command, MAX_OUTPUT_BYTES)
     with (cwd / 'stdout.log').open('wb') as stdout, (cwd / 'stderr.log').open('wb') as stderr:
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                                    shell=False, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                                   preexec_fn=_limits if os.name == 'posix' else None,
+                                   preexec_fn=_limits if os.name == 'posix' and not config.hosted else None,
                                    env={**{key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR') if key in os.environ},
                                         # Bound glibc per-thread arena reservations as well as
                                         # resident memory; the address-space cap stays 1 GiB.
@@ -311,6 +324,9 @@ def _run(command, cwd: Path, timeout: float):
         deadline = time.monotonic() + timeout
         try:
             while process.poll() is None:
+                if config.hosted:
+                    from hosted_renderer import check_headroom
+                    check_headroom(process.pid)
                 if time.monotonic() > deadline or stdout.tell() > 1024 * 1024 or stderr.tell() > 1024 * 1024:
                     process.kill()
                     process.wait(timeout=5)
@@ -350,26 +366,36 @@ def _materialize(owner_id, descriptor, path):
         source = original.resolve()
         if source.parent != backend.root or not source.is_file() or original.is_symlink():
             raise RuntimeError('The owned original is unavailable.')
-        with source.open('rb') as handle:
-            data = handle.read(MAX_INPUT_BYTES + 1)
+        body = source.open('rb')
     else:
-        body = _r2_client().get_object(Bucket=backend.bucket, Key=object_key(owner_id, str(uuid.UUID(descriptor['id']))))['Body']
-        data = bytearray()
+        key = object_key(owner_id, str(uuid.UUID(descriptor['id'])))
+        body = _r2_client().get_object(Bucket=backend.bucket, Key=key)['Body']
+    # A Remix can have two 100 MiB originals. Bound resident memory independently
+    # of file size and never decode a partial or oversized download.
+    try:
+        expected = descriptor['size']
+        if not 0 < expected <= MAX_INPUT_BYTES:
+            raise RuntimeError('The source size exceeds the byte limit.')
+        digest = hashlib.sha256()
         deadline = time.monotonic() + 40
-        try:
-            while len(data) <= MAX_INPUT_BYTES:
+        total = 0
+        with path.open('xb') as out:
+            while True:
+                part = body.read(min(1024 * 1024, expected - total + 1))
                 if time.monotonic() > deadline:
                     raise RuntimeError('Private source download exceeded its deadline.')
-                part = body.read(min(1024 * 1024, MAX_INPUT_BYTES + 1 - len(data)))
                 if not part:
                     break
-                data.extend(part)
-        finally:
-            body.close()
-    if len(data) != descriptor['size'] or len(data) > MAX_INPUT_BYTES:
-        raise RuntimeError('The owned original changed or exceeds the byte limit.')
-    path.write_bytes(data)
-    return hashlib.sha256(data).hexdigest()
+                total += len(part)
+                if total > expected:
+                    raise RuntimeError('The owned original changed or exceeds the byte limit.')
+                digest.update(part)
+                out.write(part)
+        if total != expected:
+            raise RuntimeError('The owned original changed or exceeds the byte limit.')
+        return digest.hexdigest()
+    finally:
+        body.close()
 
 
 def _safe_text(text):
@@ -479,6 +505,50 @@ def validate_snapshot_version(snapshot):
         raise RuntimeError('The saved overlays do not match their render snapshot version.') from exc
 
 
+def _hosted_sequence(work, base_command, timeline, canvas, fmt, audio, deadline):
+    """Decode a single region at a time on small API hosts.
+
+    Keep the FFmpeg graph for effects, captions and soundtrack on the final
+    timeline. Only constant local filenames go into the safe concat manifest.
+    Audio is lossless here to avoid introducing AAC priming at every edit.
+    """
+    manifest = ['ffconcat version 1.0']
+    used = 0
+    elapsed = 0.0
+    frame = 0
+    for index, clip in enumerate(timeline.clips):
+        name = f'part{index}.mkv'
+        raw = clip.end - clip.start
+        length = raw / clip.speed
+        elapsed += length
+        # Rounding each region independently can lose almost half a second.
+        stop = round(elapsed * 30)
+        frames = max(1, stop - frame)
+        frame = stop
+        duration = frames / 30
+        args = [*base_command, '-threads', '1', '-protocol_whitelist', 'file',
+                '-ss', f'{clip.start:.6f}', '-t', f'{raw:.6f}', '-f', fmt, '-i', 'source.bin']
+        vf = [f'trim=duration={raw:.6f}', f'setpts=(PTS-STARTPTS)/{clip.speed:.6f}',
+              *canvas, 'tpad=stop_mode=clone:stop_duration=0.2', f'trim=end_frame={frames}']
+        args += ['-map', '0:v:0', '-vf', ','.join(vf)]
+        if audio:
+            args += ['-map', '0:a:0', '-af',
+                     f'atrim=duration={raw:.6f},asetpts=PTS-STARTPTS,atempo={clip.speed:.6f},'
+                     f'aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={duration:.9f}',
+                     '-c:a', 'flac', '-sample_fmt', 's16']
+        else:
+            args += ['-an']
+        args += ['-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast',
+                 '-tune', 'zerolatency', '-crf', '18', '-maxrate', '1900k', '-bufsize', '2300k',
+                 '-map_metadata', '-1', '-map_chapters', '-1', '-t', f'{duration:.9f}', '-f', 'matroska', name]
+        _run(args, work, max(0, deadline - time.monotonic()))
+        used += (work / name).stat().st_size
+        if used > 42 * 1024**2:
+            raise RuntimeError('Timeline intermediates exceed the temporary storage budget.')
+        manifest.extend((f'file {name}', f'duration {duration:.9f}'))
+    (work / 'edits.ffconcat').write_text(chr(10).join(manifest) + chr(10), encoding='ascii')
+
+
 def render_files(snapshot: dict, work: Path):
     """Render already materialized source.bin/music.bin in an isolated folder."""
     validate_snapshot_version(snapshot)
@@ -544,7 +614,18 @@ def render_files(snapshot: dict, work: Path):
     content_left, content_top = (width - content_width) / 2, (height - content_height) / 2
     command = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-max_alloc', '67108864', '-filter_threads', '1', '-threads', '2']
     graph_prefix = []
-    if timeline:
+    serial = config.hosted and timeline and video and len(timeline.clips) > 2
+    if serial:
+        deadline = time.monotonic() + min(max(config.timeout_seconds, 10), 240)
+        _hosted_sequence(work, command, timeline, canvas, FORMATS[snapshot['source']['content_type']],
+                         has_audio, deadline)
+        command += ['-threads', '1', '-protocol_whitelist', 'file', '-f', 'concat',
+                    '-safe', '1', '-i', 'edits.ffconcat']
+        filters = ['fps=30', 'setpts=PTS-STARTPTS']
+        video_input, music_index = '[0:v:0]', 1
+        if has_audio:
+            graph_prefix.append('[0:a:0]aresample=48000,asetpts=PTS-STARTPTS[aoriginal]')
+    elif timeline:
         # Separate bounded file inputs seek each requested region. A reversed
         # timeline never buffers the intervening raw frames in a split graph.
         for index, clip in enumerate(timeline.clips):
@@ -643,10 +724,10 @@ def render_files(snapshot: dict, work: Path):
         command += ['-map', audio_map, '-c:a', 'aac', '-b:a', '128k', '-ar', '48000']
     else:
         command += ['-an']
-    command += ['-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '23', '-maxrate', '1800k', '-bufsize', '3600k',
+    command += ['-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast' if config.hosted else 'veryfast', '-crf', '23', '-maxrate', '1800k', '-bufsize', '3600k',
                 '-t', f'{length:.6f}', '-fs', str(MAX_OUTPUT_BYTES), '-map_metadata', '-1', '-map_chapters', '-1',
                 '-movflags', '+faststart', '-f', 'mp4']
-    if timeline:
+    if timeline or config.hosted:
         # Twelve independently sought regions keep decoder contexts alive.
         # Fixed low-buffer encoding stays within the existing 1GiB address-space
         # guard; no larger process/container limit or extra scratch is granted.
@@ -654,7 +735,12 @@ def render_files(snapshot: dict, work: Path):
         command += ['-tune', 'zerolatency', '-x264-params',
                     'rc-lookahead=0:sync-lookahead=0:mbtree=0:ref=1:threads=1']
     command += ['output.mp4']
-    _run(command, work, min(max(config.timeout_seconds, 10), 240))
+    if serial:
+        _run(command, work, max(0, deadline - time.monotonic()))
+        for index in range(len(timeline.clips)):
+            (work / f'part{index}.mkv').unlink()
+    else:
+        _run(command, work, min(max(config.timeout_seconds, 10), 240))
     output = work / 'output.mp4'
     output_duration, output_streams = _probe(output, 'video/mp4')
     if not 0 < output.stat().st_size < MAX_OUTPUT_BYTES or abs(output_duration - length) > 0.25 or not any(s.get('codec_type') == 'video' for s in output_streams):
@@ -714,8 +800,9 @@ def _store_output(backend, owner_id, output_id, path):
         with path.open('rb') as source, target.open('xb') as output:
             shutil.copyfileobj(source, output, length=1024 * 1024)
     else:
-        _r2_client().put_object(Bucket=backend.bucket, Key=object_key(owner_id, str(uuid.UUID(output_id))),
-                               Body=path.read_bytes(), ContentType='video/mp4')
+        with path.open('rb') as body:
+            _r2_client().put_object(Bucket=backend.bucket, Key=object_key(owner_id, str(uuid.UUID(output_id))),
+                                    Body=body, ContentType='video/mp4')
 
 
 def _r2_client():
@@ -756,7 +843,8 @@ def process_job(session_factory, job_id: str, claim: str):
             if snapshot['audio']:
                 _materialize(owner_id, snapshot['audio'], work / 'music.bin')
             output, duration = render_files(snapshot, work)
-            digest = hashlib.sha256(output.read_bytes()).hexdigest()
+            with output.open('rb') as output_file:
+                digest = hashlib.file_digest(output_file, 'sha256').hexdigest()
             with session_factory() as session:
                 user = lock_storage_admission(session, owner_id, nowait=False, missing_ok=True)
                 job = session.scalar(select(RenderJob).where(RenderJob.id == job_id).with_for_update())
