@@ -36,6 +36,19 @@ def route_config(*, cleanup=False):
         return None
 
 
+def companion_whep(hls, playback_id):
+    # Only public, query-free paths bound to this playback ID are stored. Keep
+    # the existing HLS URL for legacy clients and teardown verification.
+    if not hls or not playback_id:
+        return None
+    parts = urlsplit(hls)
+    match = re.fullmatch(r'(/(?:[A-Za-z0-9_-]{1,64}/)?)hls/([A-Za-z0-9_-]{1,128})/index\.m3u8', parts.path)
+    if (not match or match[2] != playback_id or parts.query or parts.fragment or parts.scheme != 'https'
+            or parts.netloc != parts.hostname or not parts.netloc.endswith('.frameworks.network')):
+        return None
+    return parts._replace(path=match[1] + 'whep/' + playback_id).geturl()
+
+
 class FrameWorksBroadcasts(FrameWorks):
     stream_type = BroadcastStream
 
@@ -76,7 +89,23 @@ class FrameWorksBroadcasts(FrameWorks):
         if not ingest['isLive']:
             return True, None
         url = self.resolve_playback(stream, None)
-        return True, self.public_hls_url(url) if url is not None else None
+        if not url:
+            return True, None
+        # The Free edge decorates each resolution with per-viewer query data.
+        # Never save or forward that data. Require the provider to resolve both
+        # transports to the exact same public stream before advertising it.
+        clean = self.public_hls_url(urlsplit(url)._replace(query='').geturl())
+        expected = companion_whep(clean, stream.playback_id)
+        if not expected or len(expected) > 1000:
+            raise ProbeError('The public playlist does not match this broadcast.')
+        # WHIP sends Opus, which the shared edge omits from MPEG-TS HLS.
+        # Use a receive-only WebRTC stream to retain both sound and picture.
+        viewer = self.resolve_playback(stream, None, protocol='WHEP')
+        if not viewer:
+            return True, None
+        if urlsplit(viewer)._replace(query='').geturl() != expected:
+            raise ProbeError('The public viewer routes do not match.')
+        return True, clean
 
     def public_hls_url(self, value):
         url = media_url(value, playback_host(self.config, value))

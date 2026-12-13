@@ -5,7 +5,7 @@ import Purchases, {
   RECURRENCE_MODE,
   type PurchasesStoreProduct,
 } from "react-native-purchases";
-import { fullInternalTestFlight, limitedStoreBeta } from "./config";
+import { checkoutDisabled, limitedStoreBeta } from "./config";
 import {
   serviceStoreKitSandboxEnabled,
   serviceTestStoreEnabled,
@@ -25,7 +25,7 @@ const session = createServicePurchaseSession();
 let configuredKey: string | undefined;
 
 function requirePurchaseAccess(context: PurchaseContext) {
-  if (fullInternalTestFlight || (limitedStoreBeta && !serviceStoreKitSandboxEnabled))
+  if (checkoutDisabled || (limitedStoreBeta && !serviceStoreKitSandboxEnabled))
     throw new Error("Purchases are unavailable right now.");
   requireServiceCheckout(
     context,

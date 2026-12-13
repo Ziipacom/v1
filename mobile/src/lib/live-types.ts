@@ -27,6 +27,7 @@ export type LiveBroadcast = {
   live: boolean;
   record: boolean;
   playback_url: string | null;
+  whep_url?: string | null;
   created_at: string;
   checked_at: string | null;
   ended_at: string | null;

@@ -1,4 +1,4 @@
-import { fullInternalTestFlight } from "../lib/config";
+import { checkoutDisabled } from "../lib/config";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { LinearGradient } from "expo-linear-gradient";
 import {
@@ -1415,7 +1415,7 @@ function ScopedStoreScreen({
                 <Text style={[styles.label, { flexShrink: 1 }]}>{selected.store_name}</Text>
                 <ChevronRight size={16} color={color.muted} />
               </Pressable>
-              {!fullInternalTestFlight && <MarketplaceCheckout key={selected.id} listing={selected} />}
+              {!checkoutDisabled && <MarketplaceCheckout key={selected.id} listing={selected} />}
               <Pressable
                 accessibilityRole="button"
                 disabled={!!busy}

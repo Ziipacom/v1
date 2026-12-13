@@ -450,8 +450,11 @@ class FrameWorks:
                 raise ProbeError('Unexpected regional WHIP path.')
         return url
 
-    def resolve_playback(self, stream, viewer):
-        resolved = self._graphql(PLAYBACK, {'id': stream.playback_id}, viewer=viewer).get('resolveViewerEndpoint')
+    def resolve_playback(self, stream, viewer, *, protocol='HLS'):
+        if protocol not in ('HLS', 'WHEP'):
+            raise ProbeError('Unsupported playback protocol.')
+        query = PLAYBACK if protocol == 'HLS' else PLAYBACK.replace('protocol: HLS', 'protocol: WHEP')
+        resolved = self._graphql(query, {'id': stream.playback_id}, viewer=viewer).get('resolveViewerEndpoint')
         if resolved is None:
             return None
         resolved = _object(resolved)
@@ -461,8 +464,8 @@ class FrameWorks:
         if metadata.get('isLive') is not True:
             return None
         endpoint = _object(resolved.get('primary'))
-        if str(endpoint.get('protocol', '')).upper() != 'HLS':
-            raise ProbeError('FrameWorks did not return an HLS viewer route.')
+        if str(endpoint.get('protocol', '')).upper() != protocol:
+            raise ProbeError('FrameWorks did not return the requested viewer protocol.')
         url = endpoint.get('url')
         host = playback_host(self.config, url)
         if host == US_EDGE and host != self.config.playback_host and not self._us_shared:

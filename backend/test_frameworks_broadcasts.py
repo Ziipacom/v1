@@ -75,7 +75,9 @@ def provider(monkeypatch, harness):
                     'metadata': {'tenantId': 'tenant-1', 'streamId': raw['streamId'], 'recordingEnabled': False}}}
         elif operation == 'ZiipaSyntheticViewer':
             assert query['variables'] == {'id': PLAYBACK_ID}
-            data = {'resolveViewerEndpoint': {'primary': {'protocol': 'HLS', 'url': PLAYBACK_URL},
+            protocol = 'WHEP' if 'protocol: WHEP' in query['query'] else 'HLS'
+            url = fixture.get(protocol, PLAYBACK_URL if protocol == 'HLS' else f'https://{PLAYBACK_HOST}/whep/{PLAYBACK_ID}')
+            data = {'resolveViewerEndpoint': {'primary': {'protocol': protocol, 'url': url},
                     'metadata': {'contentId': PLAYBACK_ID, 'isLive': raw['ingest']['isLive']}}}
         elif operation == 'ZiipaSyntheticDelete':
             assert query['variables'] == {'id': raw['id']}
@@ -123,6 +125,7 @@ def test_frameworks_lifecycle_hides_keys_and_requires_verified_live_media(harnes
     assert visible.status_code == 200
     assert visible.json()['playback_url'] == PLAYBACK_URL and visible.json()['live'] is True
     assert STREAM_KEY not in visible.text and provider['stream']['streamId'] not in visible.text
+    assert visible.json()['whep_url'] == f'https://{PLAYBACK_HOST}/whep/{PLAYBACK_ID}'
     assert len(client.get('/api/live/public').json()) == 1
     provider['edge_status'] = 200
     blocked_stop = client.post(route + '/end', headers=AUTH)
@@ -263,3 +266,41 @@ def test_in_flight_frameworks_receipt_cannot_undo_stop(harness, provider, operat
     assert client.post(route + '/ingest', headers=AUTH).status_code == 409
     assert client.post(route + '/end', headers=AUTH).json()['status'] == 'ended'
     assert provider['stream'] is None
+
+
+def test_public_routes_do_not_share_or_persist_ephemeral_viewer_parameters(harness, provider):
+    row = create(harness)
+    start(harness, row)
+    provider['stream']['ingest']['isLive'] = True
+    prefix = f'https://{PLAYBACK_HOST}/us-1'
+    playlist = f'{prefix}/hls/{PLAYBACK_ID}/index.m3u8'
+    whep = f'{prefix}/whep/{PLAYBACK_ID}'
+    for turn in (1, 2):
+        provider['HLS'] = playlist + f'?session=private-{turn}'
+        provider['WHEP'] = whep + f'?session=private-{turn}'
+        result = harness.client.get('/api/live/streams/' + row['id'], headers=AUTH)
+        assert result.status_code == 200
+        assert result.json()['playback_url'] == playlist and result.json()['whep_url'] == whep
+        feed = harness.client.get('/api/live/public')
+        assert feed.json()[0]['whep_url'] == whep
+        assert 'private-' not in result.text + feed.text
+        count = len(provider['calls'])
+        assert harness.client.get('/api/live/public/' + row['id']).json()['whep_url'] == whep
+        assert len(provider['calls']) == count
+        with Session(harness.engine) as db:
+            assert db.get(live.LiveStream, row['id']).playback_url == playlist
+
+
+@pytest.mark.parametrize('protocol,path', [
+    ('HLS', 'hls/other/index.m3u8'), ('WHEP', 'whep/other'),
+    ('HLS', 'a/../hls/fixture-playback/index.m3u8'),
+    ('WHEP', 'webrtc/fixture-playback'), ('WHEP', 'whep/fixture-playback%2fkey'),
+    ('WHEP', 'whep/fixture-playback#fragment'), ('WHEP', 'node/whep/fixture-playback'),
+])
+def test_live_mismatched_viewer_route_is_never_public(harness, provider, protocol, path):
+    row = create(harness)
+    start(harness, row)
+    provider['stream']['ingest']['isLive'] = True
+    provider[protocol] = f'https://{PLAYBACK_HOST}/{path}'
+    assert harness.client.get('/api/live/public/' + row['id']).status_code == 503
+    assert not harness.client.get('/api/live/public').json()

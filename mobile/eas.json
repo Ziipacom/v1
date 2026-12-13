@@ -225,6 +225,30 @@
         "ZIIPA_TESTFLIGHT_DISTRIBUTION": "internal-only",
         "ZIIPA_TESTFLIGHT_PUBLIC_RELEASE": "forbidden"
       }
+    },
+    "ios-manual-review": {
+      "extends": "production",
+      "distribution": "store",
+      "credentialsSource": "remote",
+      "environment": "production",
+      "developmentClient": false,
+      "autoIncrement": true,
+      "ios": {
+        "buildConfiguration": "Release"
+      },
+      "env": {
+        "EXPO_NO_DOTENV": "1",
+        "ZIIPA_BUILD_SCOPE": "ios-manual-review",
+        "EXPO_PUBLIC_BUILD_SCOPE": "ios-manual-review",
+        "ZIIPA_APPLE_TEAM_ID": "L6WH6BD2N5",
+        "ZIIPA_ASC_APP_ID": "6827668999",
+        "ZIIPA_ADMOB_RELEASE_ADS": "false",
+        "ZIIPA_ADMOB_TEST_ADS": "false",
+        "EXPO_PUBLIC_BILLING_TEST_STORE": "false",
+        "ZIIPA_RELEASE_MODE": "manual",
+        "EXPO_PUBLIC_CHECKOUT": "false",
+        "EXPO_PUBLIC_WALLET_ACCESS": "view-only"
+      }
     }
   },
   "submit": {

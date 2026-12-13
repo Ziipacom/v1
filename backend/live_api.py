@@ -285,6 +285,8 @@ def serialize(row, owner=True):
              'created_at': row.created_at.isoformat(),
              'checked_at': row.checked_at.isoformat() if row.checked_at else None,
              'detail': PROVIDER_RETIRED_DETAIL if retired and status != 'ended' else DETAILS.get(status, DETAILS['unknown'])}
+    if live and row.provider == frameworks.PROVIDER:
+        value['whep_url'] = frameworks.companion_whep(row.playback_url, row.playback_id)
     if retired and status == 'ended' and row.ended_at is None:
         value['detail'] = 'Ziipa closed this saved broadcast after Livepeer Studio retired.'
     if owner:
@@ -962,6 +964,14 @@ async def public_stream(stream_id: uuid.UUID, viewer: User | None = Depends(opti
     row = session.scalar(select(LiveStream).where(LiveStream.id == str(stream_id), LiveStream.publish_enabled.is_(True)).with_for_update())
     if not row or retired_studio_stream(row) or not public_visible(session, row, viewer):
         raise HTTPException(404, 'Public broadcast is unavailable.')
+    # Reuse a recent provider confirmation across simultaneous viewers. The
+    # publish, visibility and block checks above are still per request.
+    if row.provider == frameworks.PROVIDER and row.status == 'live' and row.playback_url and is_fresh(row):
+        checked = row.checked_at
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=timezone.utc)
+        if checked >= now() - timedelta(seconds=6):
+            return serialize(row, owner=False)
     try:
         await refresh_stream(row)
     except HTTPException:

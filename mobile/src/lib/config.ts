@@ -9,8 +9,11 @@ export const iosInternalTestflight = iosLimitedTestflight;
 export const androidPlayInternal = isAndroidPlayInternalBeta(Platform.OS, process.env.EXPO_PUBLIC_BUILD_SCOPE);
 export const limitedStoreBeta = isLimitedStoreBeta(Platform.OS, process.env.EXPO_PUBLIC_BUILD_SCOPE);
 
-export const fullInternalTestFlight =
-  Platform.OS === "ios" && process.env.EXPO_PUBLIC_BUILD_SCOPE === "ios-full-internal-testflight";
+export const checkoutDisabled =
+  process.env.EXPO_PUBLIC_CHECKOUT === "false" ||
+  (Platform.OS === "ios" &&
+    (process.env.EXPO_PUBLIC_BUILD_SCOPE === "ios-full-internal-testflight" ||
+      process.env.EXPO_PUBLIC_BUILD_SCOPE === "ios-manual-review"));
 
 // EXPO_PUBLIC values are bundled and must never contain secrets.
 export const portalMode =

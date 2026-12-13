@@ -568,7 +568,7 @@ export function LiveScreen({
                 {liveStatusLabel(watching, clock)}
               </Text>
               {watchedUrl && enabled ? (
-                <LiveViewer key={watching.id} url={watchedUrl} />
+                <LiveViewer key={watching.id} url={watchedUrl} whep={watching.provider === "frameworks" ? watching.whep_url : null} />
               ) : (
                 <Text style={styles.body}>
                   Checking playback…

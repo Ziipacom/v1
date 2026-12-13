@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, Platform, Pressable, Text, View } from "react-native";
 import { Package, RefreshCw } from "lucide-react-native";
 import { Action, IconButton, Notice } from "./ui";
-import { fullInternalTestFlight, limitedStoreBeta } from "../lib/config";
+import { checkoutDisabled, limitedStoreBeta } from "../lib/config";
 import {
   serviceStoreKitSandboxEnabled,
   serviceTestStoreEnabled,
@@ -32,7 +32,7 @@ const platform =
   Platform.OS === "ios" || Platform.OS === "android" || Platform.OS === "web"
     ? Platform.OS
     : null;
-const purchasesLocked = fullInternalTestFlight || (limitedStoreBeta && !serviceStoreKitSandboxEnabled);
+const purchasesLocked = checkoutDisabled || (limitedStoreBeta && !serviceStoreKitSandboxEnabled);
 const checkoutEnvironment = serviceCheckoutEnvironment(
   serviceTestStoreEnabled,
   serviceStoreKitSandboxEnabled,

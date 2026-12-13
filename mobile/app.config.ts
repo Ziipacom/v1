@@ -22,6 +22,12 @@ if (storeKitSandboxTestflight)
     .assertStoreKitSandboxEnvironment(process.env);
 const limitedTestflight =
   internalTestflight || externalTestflight || storeKitSandboxTestflight;
+const manualReviewScope = "ios-manual-review";
+const manualReview =
+  process.env.ZIIPA_BUILD_SCOPE === manualReviewScope ||
+  process.env.EXPO_PUBLIC_BUILD_SCOPE === manualReviewScope;
+if (manualReview)
+  require("./scripts/check-ios-manual-review.cjs").assertManualReview(process.env);
 const fullTestFlightScope = "ios-full-internal-testflight";
 const fullTestFlight =
   process.env.ZIIPA_BUILD_SCOPE === fullTestFlightScope ||
@@ -46,6 +52,7 @@ const admobReleaseAds =
   !limitedTestflight &&
   !signedDeviceQa &&
   !fullTestFlight &&
+  !manualReview &&
   !playInternal &&
   identifier === "com.ziipa.app" &&
   process.env.ZIIPA_ADMOB_RELEASE_ADS === "true";
@@ -99,7 +106,7 @@ const config: ExpoConfig = {
   version: "1.0.25",
   platforms: playInternal
     ? ["android"]
-    : limitedTestflight || signedDeviceQa || fullTestFlight
+    : limitedTestflight || signedDeviceQa || fullTestFlight || manualReview
     ? ["ios"]
     : portal
       ? ["web"]
@@ -118,7 +125,7 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   icon: "./assets/brand/ziipa-favicon.png",
   ios: {
-    ...(limitedTestflight || signedDeviceQa || fullTestFlight ? { appleTeamId: "L6WH6BD2N5" } : {}),
+    ...(limitedTestflight || signedDeviceQa || fullTestFlight || manualReview ? { appleTeamId: "L6WH6BD2N5" } : {}),
     bundleIdentifier: production ? identifier : `${identifier}.preview`,
     buildNumber: "1",
     supportsTablet: false,
@@ -279,6 +286,9 @@ const config: ExpoConfig = {
     variant: production ? "production" : "preview",
     ...(admobTestAds ? { admobTestAds: true } : {}),
     ...(admobReleaseAds ? { admobReleaseAds: true } : {}),
+    ...(manualReview
+      ? { buildScope: manualReviewScope, releaseMode: "manual", walletAccess: "view-only", checkout: false }
+      : {}),
     ...(fullTestFlight
       ? { buildScope: fullTestFlightScope, publicReleaseAllowed: false, externalDistributionAllowed: false, deviceQA: "pending" }
       : {}),
