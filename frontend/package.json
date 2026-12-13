@@ -12,6 +12,7 @@
     "predev": "npm run build:studio",
     "dev": "vinext dev",
     "build": "vinext build",
+    "postbuild": "node scripts/render-public-entrypoints.mjs",
     "deploy": "npm run build && wrangler deploy --config dist/server/wrangler.json",
     "start": "wrangler dev --config dist/server/wrangler.json",
     "start:render": "node render-server.mjs",
