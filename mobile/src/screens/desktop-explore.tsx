@@ -27,7 +27,6 @@ import {
 import { useDesktopLayout } from "../components/desktop-layout";
 import { DesktopFeaturedGallery } from "../components/desktop-featured-gallery";
 import { GalleryStillPreview } from "../components/gallery-still-preview";
-import { DiscoveryNetworkCard } from "../components/discovery-network-card";
 import { useProfilePreviewActivity } from "../components/profile-media-preview";
 import { Action, Notice, categories } from "../components/ui";
 import { filterDiscoveryEntries } from "../lib/discovery-feed";
@@ -154,9 +153,7 @@ export function DesktopExplore({ route, navigation }: Props) {
             </Text>
             {!saved && (
               <Text style={[styles.small, { fontSize: 12 }]}>
-                A shuffled mix of Ziipa member creations and your imported
-                connected-network public snapshots. Network posts open at their
-                original source.
+                Explore posts from creators across Ziipa.
               </Text>
             )}
           </View>
@@ -233,9 +230,6 @@ export function DesktopExplore({ route, navigation }: Props) {
         </View>
 
         {!!error && <Notice text={error} error />}
-        {!!discovery.networkError && (
-          <Notice text={discovery.networkError} error />
-        )}
         {loading ? (
           <View style={s.loading}>
             <ActivityIndicator color={color.lime} />
@@ -353,15 +347,7 @@ export function DesktopExplore({ route, navigation }: Props) {
                 style={s.grid}
               >
                 {entries.map((entry) => {
-                  if (entry.source === "network")
-                    return (
-                      <DiscoveryNetworkCard
-                        key={entry.id}
-                        media={entry.media}
-                        onOpen={(media) => void discovery.openNetwork(media)}
-                        style={{ width: cardWidth }}
-                      />
-                    );
+                  if (entry.source !== "ziipa") return null;
                   const item = entry.item;
                   return (
                     <Pressable

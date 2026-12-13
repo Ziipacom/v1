@@ -59,7 +59,7 @@ export function StudioScreen({
     route.params?.category === "nft" ? "music" : route.params?.category || "music",
   );
   const [editing, setEditing] = useState(route.params?.edit || false);
-  const [menuVisible, setMenuVisible] = useState(true);
+  const [menuVisible, setMenuVisible] = useState(false);
   const [page, setPage] = useState(0);
   const slide = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -138,16 +138,9 @@ export function StudioScreen({
           entries={discovery.entries}
           editing={editing}
           adsEligible={!guest && !menuVisible}
-          onOpenNetwork={(media) => void discovery.openNetwork(media)}
           onRefresh={() => void discovery.refreshFeed()}
           refreshing={discovery.refreshing}
           refreshKey={discovery.seed}
-          networkNotice={
-            discovery.networkError ||
-            (discovery.networkCount
-              ? "Ziipa & imported public posts"
-              : "Discover creations from the Ziipa community")
-          }
           onOpen={(item) =>
             navigation.navigate("Watch", {
               itemId: item.id,

@@ -127,7 +127,7 @@ type State = {
   authenticate: (
     email: string,
     password: string,
-    registration?: { name: string; declaration: AgeDeclaration },
+    registration?: { name: string },
   ) => Promise<{ verificationMessage: string } | void>;
   confirmAge: (declaration: AgeDeclaration) => Promise<void>;
   logout: () => Promise<void>;
@@ -538,7 +538,7 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
   async function authenticate(
     email: string,
     password: string,
-    registration?: { name: string; declaration: AgeDeclaration },
+    registration?: { name: string },
   ) {
     if (registration && limitedStoreBeta) throw new Error("Sign in with an existing Ziipa account.");
     const result = await request<
@@ -549,7 +549,11 @@ export function ZiipaProvider({ children }: React.PropsWithChildren) {
       {
         email: email.trim(),
         password,
-        ...(registration ? { name: registration.name.trim(), ...registration.declaration } : {}),
+        ...(registration ? {
+          name: registration.name.trim(),
+          eligibility_contract: "registration-notice-v1",
+          policy_version: "2026-12-12",
+        } : {}),
       },
     );
     if ("verification_required" in result) return { verificationMessage: result.message };

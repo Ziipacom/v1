@@ -26,7 +26,7 @@ def follow_target(session, viewer, owner_id):
     owner = session.get(User, owner_id)
     from age_policy import is_restricted
     if (not owner or not account_is_active(session, owner_id)
-            or (owner_id != viewer.id and (is_restricted(session, owner) or is_restricted(session, viewer)))):
+            or (owner_id != viewer.id and is_restricted(session, owner))):
         raise HTTPException(404, 'Creator not found.')
     mine, theirs = creator.prefs_for(session, viewer), creator.prefs_for(session, owner)
     if (owner_id in mine['blocked_user_ids'] or viewer.id in theirs['blocked_user_ids']
@@ -180,7 +180,7 @@ async def change_privacy(data: PrivacyChange, user: User = Depends(current_user)
         await end_live_for_privacy(user.id, session)
     if prefs is None:
         prefs = creator.CreatorPreferences(owner_id=user.id, data={}); session.add(prefs)
-    prefs.data = {**(prefs.data or {}), 'profile_privacy_revision': current['revision'] + 1}
+    prefs.data = {**(prefs.data or {}), 'profile_audience_selected': True, 'profile_privacy_revision': current['revision'] + 1}
     state.privacy = fields
     session.commit()
     return privacy_receipt(session, user.id)

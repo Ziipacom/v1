@@ -12,8 +12,8 @@ from sqlalchemy import ForeignKey, String, DateTime, select, delete, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
-from age_policy import LEGACY_ADULT_POLICY_VERSION, access_band, add_attestation, private_age_fields, signup_band
-from app import (AccountAgeAttestation, Base, DUMMY_HASH, EligibilityRegister, Login, Register, User,
+from age_policy import LEGACY_ADULT_POLICY_VERSION, access_band, record_registration, private_age_fields, signup_band
+from app import (AccountAgeAttestation, Base, DUMMY_HASH, EligibilityRegister, Login, NoticeRegister, Register, User,
                  Waitlist, cache, current_user, db, guard, passwords, settings)
 from account_services import (AccountState, AccountToken, forget_session, remember_session,
                               revoke_user_sessions, send_verification, session_key, state_for)
@@ -103,7 +103,7 @@ def mobile_ads(platform: Literal['android', 'ios'], user: User = Depends(current
 
 
 @router.post('/api/mobile/auth/register', status_code=201, dependencies=[Depends(guard)])
-def register_native(data: EligibilityRegister | NativeRegister, session: Session = Depends(db)):
+def register_native(data: NoticeRegister | EligibilityRegister | NativeRegister, session: Session = Depends(db)):
     from admin_services import require_registration_open
     require_registration_open(session)
     band = signup_band(data)
@@ -111,10 +111,7 @@ def register_native(data: EligibilityRegister | NativeRegister, session: Session
     session.add(user)
     try:
         session.flush()
-        if band is None:
-            session.add(PolicyAcceptance(owner_id=user.id, version=POLICY_VERSION))
-        else:
-            add_attestation(session, user, band)
+        record_registration(session, user, data, band)
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -154,8 +151,8 @@ def logout_native(request: Request, session: Session = Depends(db)):
 
 @router.post('/api/safety/reports', status_code=201, dependencies=[Depends(guard)])
 def report(data: ReportInput, user: User = Depends(current_user), session: Session = Depends(db)):
-    assert_visible(data.item_id, session, user)
     item = session.get(CreatorItem, data.item_id)
+    assert_visible(data.item_id, session, user)
     owner_id = item.owner_id if item else None
     if data.comment_id:
         comment = session.get(CreatorComment, data.comment_id)

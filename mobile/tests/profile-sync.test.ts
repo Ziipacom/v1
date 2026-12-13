@@ -792,7 +792,7 @@ test("logout blocks late reads and receipts and a transient refresh error retain
   }
 });
 
-test("sign-in and registration use the current account and the exact eligibility contract", async () => {
+test("sign-in and registration use the current account and the versioned notice without birth dates", async () => {
   const ui = providerUI();
   try {
     const { ageDeclaration, registrationRequirements, requiresPrivateWorkspace } =
@@ -824,14 +824,12 @@ test("sign-in and registration use the current account and the exact eligibility
     assert.equal(ui.render().session, null);
     const result = await ui.render().authenticate("register@example.test", "fixture-not-a-password", {
       name: " Registration ",
-      declaration,
     });
     assert.deepEqual(result, { verificationMessage: "Verify your email." });
     assert.deepEqual(ui.calls.at(-1), {
       path: "/api/mobile/auth/register",
       body: { email: "register@example.test", password: "fixture-not-a-password", name: "Registration",
-        eligibility_contract: "eligibility-v2", date_of_birth: "2009-12-11",
-        accepted_policies: true, policy_version: "2026-12-11" },
+        eligibility_contract: "registration-notice-v1", policy_version: "2026-12-12" },
     });
     assert.equal(ui.render().session, null);
   } finally {

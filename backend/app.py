@@ -23,7 +23,7 @@ from sqlalchemy import CheckConstraint, ForeignKey, create_engine, String, DateT
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
-from age_policy import AgeBand, EligibilityInput, add_attestation, confirm_age, private_age_fields, registration_requirements, signup_band
+from age_policy import AgeBand, EligibilityInput, RegistrationNotice, record_registration, confirm_age, private_age_fields, registration_requirements, signup_band
 
 
 class Settings(BaseSettings):
@@ -263,8 +263,6 @@ def current_user(request: Request, session: Session = Depends(db)):
     expected_user = request.headers.get('x-ziipa-user')
     if expected_user is not None and expected_user != str(user.id):
         raise HTTPException(401, 'The signed-in account changed. Reopen your portal before continuing.')
-    from teen_access import enforce_teen_access
-    enforce_teen_access(request, session, user)
     from admin_services import enforce_account_active, require_mutations_open
     enforce_account_active(session, user)
     path_parts = request.url.path.strip('/').split('/')
@@ -308,6 +306,10 @@ class Register(Join):
     model_config = ConfigDict(extra='forbid', hide_input_in_errors=True)
 
     password: str = Field(min_length=12, max_length=128)
+
+
+class NoticeRegister(Register, RegistrationNotice):
+    pass
 
 
 class EligibilityRegister(Register, EligibilityInput):
@@ -376,16 +378,15 @@ def age_requirements():
 
 
 @app.post('/api/auth/register', status_code=201, dependencies=[Depends(guard)])
-def register(data: EligibilityRegister | Register, response: Response, session: Session = Depends(db)):
+def register(data: NoticeRegister | EligibilityRegister | Register, response: Response, session: Session = Depends(db)):
     from admin_services import require_registration_open
     require_registration_open(session)
     band = signup_band(data)
     user = User(name=data.name.strip(), email=str(data.email).lower(), password_hash=passwords.hash(data.password))
     session.add(user)
     try:
-        if band is not None:
-            session.flush()
-            add_attestation(session, user, band)
+        session.flush()
+        record_registration(session, user, data, band)
         session.commit()
     except IntegrityError:
         session.rollback()

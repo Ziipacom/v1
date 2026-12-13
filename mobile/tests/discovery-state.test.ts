@@ -209,193 +209,27 @@ function feedHook() {
   };
 }
 
-test("Discover reads only the current account's existing hub and masks prior snapshots before effects or late responses", async () => {
+test("Discover reads Ziipa creators without loading connected accounts", async () => {
   const ui = feedHook();
-  let model = ui.render();
-  assert.deepEqual(
-    ui.requests.map((request) => request.path),
-    ["/api/social/hub"],
-  );
-  ui.requests[0].result.resolve(importedHub());
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  model = ui.render();
-  assert.equal(model.networkCount, 1);
-  const oldOpen = model.openNetwork;
-  ui.context.session = { access_token: "account-b", user: { id: 2 } };
-  assert.equal(
-    ui.render(false).networkCount,
-    0,
-    "a new account must never render the previous account's snapshot",
-  );
-  await oldOpen(media);
-  assert.deepEqual(ui.opened, []);
-  model = ui.render();
-  assert.equal(model.networkCount, 0);
-  assert.equal(ui.requests.at(-1)?.owner, "account-b");
-  ui.requests.at(-1)!.result.resolve(emptyNetworkHub());
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(ui.render().networkCount, 0);
-  ui.unmount();
-});
-
-test("late network reads after account change or unmount cannot restore old imports", async () => {
-  const ui = feedHook();
-  ui.render();
-  ui.context.session = { access_token: "account-b", user: { id: 2 } };
-  ui.render();
-  ui.requests[0].result.resolve(importedHub());
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(ui.render().networkCount, 0);
-  ui.unmount();
-  ui.requests[1].result.resolve(importedHub());
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(ui.opened.length, 0);
-});
-
-test("disconnect or relink masks the old snapshot synchronously and a failed hub read cannot reinstate it", async () => {
-  for (const relink of ["disconnect", "different-handle", "same-handle"]) {
-    const ui = feedHook();
-    ui.render();
-    ui.requests[0].result.resolve(importedHub());
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(ui.render().networkCount, 1);
-    const next = emptyNetworkHub();
-    if (relink !== "disconnect")
-      Object.assign(next.providers[0], {
-        status: "linked",
-        auth_type: "public_profile",
-        revision: "link-b",
-        handle:
-          relink === "same-handle"
-            ? "author.bsky.social"
-            : "different.bsky.social",
-        profile_url:
-          relink === "same-handle"
-            ? "https://bsky.app/profile/author.bsky.social"
-            : "https://bsky.app/profile/different.bsky.social",
-      });
-    ui.context.data.connections = next.providers;
-    assert.equal(ui.render(false).networkCount, 0);
-    ui.render();
-    ui.requests
-      .at(-1)!
-      .result.reject(new Error("offline after changing the connection"));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(ui.render().networkCount, 0);
-    ui.unmount();
-  }
-});
-
-test("explicit refresh changes the mix but failed reads retain the same account's last public snapshot", async () => {
-  const ui = feedHook();
-  ui.render();
-  ui.requests[0].result.resolve(importedHub());
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  let model = ui.render();
-  const seed = model.seed;
-  const refresh = model.refreshFeed();
-  ui.requests[1].result.reject(new Error("private transport diagnostic"));
-  await refresh;
-  model = ui.render();
-  assert.notEqual(model.seed, seed);
-  assert.equal(model.networkCount, 1);
-  assert.match(model.networkError, /last imported snapshot/);
-  assert.equal(model.networkError.includes("private transport"), false);
+  const first = ui.render();
+  assert.ok(first.entries.length > 0);
+  assert.ok(first.entries.every((entry) => entry.source === "ziipa"));
+  assert.equal(ui.requests.length, 0);
+  await first.refreshFeed();
   assert.equal(ui.refreshes(), 1);
-  await model.openNetwork(media);
-  assert.deepEqual(ui.opened, [media.url]);
+  assert.notEqual(ui.render().seed, first.seed);
+  assert.equal(ui.requests.length, 0);
   ui.unmount();
 });
 
-test("all supported connection revisions and permission withdrawal invalidate former snapshots before failed reads", async () => {
-  for (const provider of [
-    "facebook",
-    "instagram",
-    "tiktok",
-    "youtube",
-  ] as const) {
-    const ui = feedHook(),
-      value = emptyNetworkHub();
-    const account = value.providers.find((row) => row.provider === provider)!;
-    const urls = {
-      facebook: "https://www.facebook.com/123/posts/456",
-      instagram: "https://www.instagram.com/p/ABC/",
-      tiktok: "https://www.tiktok.com/@creator/video/123",
-      youtube: "https://www.youtube.com/watch?v=aBcDeFg_-12",
-    };
-    Object.assign(account, {
-      status: "connected",
-      auth_type: "oauth",
-      can_sync: true,
-      revision: "grant-a",
-      selected_import_target_id: "mine",
-      import_targets: [
-        { id: "mine", name: "My account", kind: "account", url: "" },
-      ],
-      snapshot_expires_at: new Date(Date.now() + 3600000).toISOString(),
-    });
-    account.capabilities.public_feed = true;
-    value.media = [
-      { ...media, provider, id: "same-id", kind: "video", url: urls[provider] },
-    ];
-    ui.context.data.connections = value.providers;
-    ui.render();
-    ui.requests[0].result.resolve(value);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(ui.render().networkCount, 1, provider);
-    const changed = { ...account, revision: "grant-b", can_sync: false };
-    ui.context.data.connections = value.providers.map((row) =>
-      row.provider === provider ? changed : row,
-    );
-    assert.equal(
-      ui.render(false).networkCount,
-      0,
-      `${provider} invalidates before effects`,
-    );
-    ui.render();
-    ui.requests
-      .at(-1)!
-      .result.reject(new Error("new permission state unavailable"));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(ui.render().networkCount, 0);
-    ui.unmount();
-  }
-});
-
-test("a focused public snapshot disappears at its local deadline without another API or provider request", async () => {
-  const ui = feedHook(),
-    value = emptyNetworkHub();
-  const account = value.providers.find((row) => row.provider === "youtube")!;
-  Object.assign(account, {
-    status: "linked",
-    auth_type: "public_profile",
-    can_sync: true,
-    snapshot_expires_at: new Date(Date.now() + 500).toISOString(),
-    revision: "public-a",
-  });
-  account.capabilities.public_feed = true;
-  value.media = [
-    {
-      ...media,
-      provider: "youtube",
-      id: "clip",
-      kind: "video",
-      url: "https://www.youtube.com/watch?v=aBcDeFg_-12",
-    },
-  ];
-  ui.context.data.connections = value.providers;
+test("Discover replaces the previous member’s feed immediately on account change", () => {
+  const ui = feedHook();
   ui.render();
-  ui.requests[0].result.resolve(value);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(ui.render().networkCount, 1);
-  await new Promise<void>((resolve) => setTimeout(resolve, 550));
-  assert.equal(ui.render().networkCount, 0);
-  assert.equal(
-    ui.requests.length,
-    1,
-    "expiry is a local mask, not a polling request",
-  );
-  assert.equal(ui.refreshes(), 0);
+  ui.context.session = { access_token: "account-b", user: { id: 2 } };
+  ui.context.data.items = [creation("new-post"), creation("another-post")];
+  assert.deepEqual(ui.render(false).entries.map((e) => e.source === "ziipa" && e.item.id).sort(),
+    ["another-post", "new-post"]);
+  assert.equal(ui.requests.length, 0);
   ui.unmount();
 });
 

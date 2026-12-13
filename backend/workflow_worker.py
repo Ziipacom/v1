@@ -22,16 +22,13 @@ from render_services import RenderJob
 
 def _account_paused(session, owner, workflow, run=None):
     from admin_services import account_is_active
-    from age_policy import is_restricted
-    active = account_is_active(session, owner.id)
-    if active and not is_restricted(session, owner):
+    if account_is_active(session, owner.id):
         return False
     workflow.enabled = False
     workflow.updated_at = utcnow()
     if run is not None:
         run.status = 'blocked'
-        run.detail = ('This account is limited to private Studio. Workflow work is paused.' if active else
-                      'Account suspended. Workflow work is paused; the saved intent and existing receipts are retained for explicit review.')
+        run.detail = 'Account suspended. Workflow work is paused pending review.'
         run.lease_token = ''; run.lease_until = None; run.updated_at = utcnow()
     session.commit()
     return True

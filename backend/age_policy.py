@@ -17,6 +17,14 @@ AgeBand = Literal['13-15', '16-17', '18+']
 AccessBand = Literal['13-15', '16-17', '18+', 'unknown']
 
 
+class RegistrationNotice(BaseModel):
+    """The submit button accepts the displayed policy. It is not an age attestation."""
+    model_config = ConfigDict(extra='forbid', hide_input_in_errors=True)
+
+    eligibility_contract: Literal['registration-notice-v1']
+    policy_version: Literal['2026-12-12']
+
+
 class EligibilityInput(BaseModel):
     model_config = ConfigDict(extra='forbid', hide_input_in_errors=True)
 
@@ -69,11 +77,24 @@ def declared_band(data: EligibilityInput, *, today: date | None = None) -> AgeBa
 def signup_band(data) -> AgeBand | None:
     from app import settings
 
+    if isinstance(data, RegistrationNotice):
+        return None
     if isinstance(data, EligibilityInput):
         return declared_band(data)
     if settings.age_gate_enabled:
         raise HTTPException(409, 'Update Ziipa to complete the required age check before signing up.')
     return None
+
+
+def record_registration(session, user, data, band):
+    from mobile_api import NativeRegister, PolicyAcceptance
+
+    if isinstance(data, RegistrationNotice):
+        session.add(PolicyAcceptance(owner_id=user.id, version=data.policy_version))
+    elif band is not None:
+        add_attestation(session, user, band)
+    elif isinstance(data, NativeRegister):
+        session.add(PolicyAcceptance(owner_id=user.id, version=LEGACY_ADULT_POLICY_VERSION))
 
 
 def access_band(session, user) -> AccessBand:
@@ -90,36 +111,33 @@ def access_band(session, user) -> AccessBand:
 
 
 def _restricted(band: AccessBand) -> bool:
-    from app import settings
-
-    return band in ('13-15', '16-17') or (band == 'unknown' and settings.age_gate_enabled)
+    # Missing information never constitutes an adult attestation or a reason
+    # to replace Discover. Preserve protections for previously declared teens.
+    return band in ('13-15', '16-17')
 
 
 def is_restricted(session, user) -> bool:
-    return _restricted(access_band(session, user))
+    return user.id in restricted_user_ids(session, (user.id,))
 
 
 def restricted_user_ids(session, owner_ids: Iterable[int]) -> set[int]:
-    from app import AccountAgeAttestation, settings
-    from mobile_api import PolicyAcceptance
+    """Keep previously hidden profiles private until their owner chooses to share.
+
+    This is a visibility guard on historic data, never a viewer permission or
+    a route check. A sign-in cannot publish a previously protected profile.
+    """
+    from app import AccountAgeAttestation
+    from creator import CreatorPreferences
 
     identifiers = sorted(set(owner_ids))
-    restricted = set()
+    hidden = set()
     for start in range(0, len(identifiers), 500):
-        batch = identifiers[start:start + 500]
-        receipts = dict(session.execute(select(AccountAgeAttestation.owner_id, AccountAgeAttestation.age_band)
-                                        .where(AccountAgeAttestation.owner_id.in_(batch))).all())
-        restricted.update(owner for owner, band in receipts.items() if band in ('13-15', '16-17'))
-        if not settings.age_gate_enabled:
-            continue
-        unknown = set(batch) - receipts.keys()
-        if unknown:
-            legacy_adults = session.scalars(select(PolicyAcceptance.owner_id).where(
-                PolicyAcceptance.owner_id.in_(unknown),
-                PolicyAcceptance.version == LEGACY_ADULT_POLICY_VERSION,
-            )).all()
-            restricted.update(unknown.difference(legacy_adults))
-    return restricted
+        rows = session.execute(select(AccountAgeAttestation.owner_id, CreatorPreferences.data)
+            .outerjoin(CreatorPreferences, CreatorPreferences.owner_id == AccountAgeAttestation.owner_id)
+            .where(AccountAgeAttestation.owner_id.in_(identifiers[start:start + 500]),
+                   AccountAgeAttestation.age_band.in_(('13-15', '16-17'))))
+        hidden.update(owner_id for owner_id, prefs in rows if not (prefs or {}).get('profile_audience_selected'))
+    return hidden
 
 
 def private_age_fields(session, user):

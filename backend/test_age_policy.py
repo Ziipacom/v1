@@ -184,7 +184,7 @@ def test_both_legacy_sessions_survive_gate_rollout_and_only_unclassified_account
     monkeypatch.setattr(main.settings, 'age_gate_enabled', True)
     monkeypatch.setattr(main.settings, 'teen_registration_enabled', True)
     assert h.client.get('/api/me').json()['age_band'] == 'unknown'
-    assert h.client.get('/api/me').json()['teen_restricted'] is True
+    assert h.client.get('/api/me').json()['teen_restricted'] is False
     still_signed_in = h.client.get('/api/me', headers=own_headers(native))
     assert still_signed_in.json()['age_band'] == '18+' and still_signed_in.json()['teen_restricted'] is False
     assert h.client.post(CONFIRM, json=eligibility(), headers=own_headers(native)).status_code == 409
@@ -248,12 +248,23 @@ def test_privacy_write_rechecks_restriction_after_locking_account(h, monkeypatch
         'profile_visibility': 'public', 'discoverable': True,
         'personalized_feeds': True, 'marketing_emails': True,
     })
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize('path', [WEB, NATIVE])
+def test_registering_under_the_notice_records_terms_without_an_age(h, path):
+    notice = {'eligibility_contract': 'registration-notice-v1', 'policy_version': '2026-12-12'}
+    for invalid in ({'date_of_birth': '2000-01-01'}, {'adult_confirmed': True}, {'policy_version': '2026-08-31'}):
+        assert h.client.post(path, json={**identity(), **notice, **invalid}).status_code == 422
+    response = h.client.post(path, json={**identity(), **notice})
+    assert response.status_code == 201, response.text
+    me = h.client.get('/api/me', headers=own_headers(response)).json()
+    assert me['age_band'] == 'unknown' and me['teen_restricted'] is False
     with h.sessions() as session:
-        assert response.json() == session.get(account_services.AccountState, owner_id).privacy == {
-            'profile_visibility': 'private', 'discoverable': False,
-            'personalized_feeds': False, 'marketing_emails': False,
-        }
+        receipt = session.get(mobile_api.PolicyAcceptance, me['id'])
+        assert receipt.version == notice['policy_version'] and receipt.accepted_at
+        assert session.get(main.AccountAgeAttestation, me['id']) is None
+    assert h.client.get('/api/mobile/ads/ios', headers=own_headers(response)).json() == {'enabled': False}
 
 
 def test_migrations_reach_single_head_with_only_minimal_age_receipt_columns():

@@ -24,8 +24,6 @@ import { Action, Logo, Notice } from "./components/ui";
 import type { RootStack } from "./lib/types";
 import { WelcomeScreen, LoginScreen } from "./screens/auth";
 import { DiscoverScreen } from "./screens/discovery";
-import { PrivateStudioScreen } from "./screens/private-studio";
-import { requiresPrivateWorkspace } from "./lib/age-eligibility";
 import { StudioScreen } from "./screens/studio";
 import { ProfileScreen } from "./screens/profile";
 import { CreatorGalleryScreen } from "./screens/creator-gallery";
@@ -107,7 +105,6 @@ function NavigationContent() {
   const { resolvedMode } = useTheme();
   const { loading, session, guest, error, restore, forgetSession, data } =
     useZiipa();
-  const privateWorkspace = requiresPrivateWorkspace(session?.user);
   const { desktop } = useDesktopLayout();
   const navigation = useNavigationContainerRef<RootStack>();
   const studioEntry = portalMode && typeof window !== "undefined"
@@ -135,10 +132,6 @@ function NavigationContent() {
     };
   }, []);
   useEffect(() => {
-    if (privateWorkspace) {
-      handledCalendarRequest.current = deviceCalendarRequest;
-      return;
-    }
     if (
       !session ||
       guest ||
@@ -150,7 +143,7 @@ function NavigationContent() {
     navigation.navigate("Calendar", {
       deviceConnectRequest: deviceCalendarRequest,
     });
-  }, [activeRoute, deviceCalendarRequest, guest, navigation, privateWorkspace, session]);
+  }, [activeRoute, deviceCalendarRequest, guest, navigation, session]);
   const currentData = useRef(data);
   currentData.current = data;
   // React Navigation owns browser history, including rollback of prevented Back
@@ -270,26 +263,6 @@ function NavigationContent() {
       notification: color.lime,
     },
   };
-  if (session && privateWorkspace) {
-    return <NavigationContainer key={'private-' + session.user.id} theme={navigationTheme}>
-      <Stack.Navigator
-        initialRouteName="Studio"
-        screenOptions={{
-          headerStyle: { backgroundColor: color.bg },
-          headerTintColor: color.text,
-          headerTitleStyle,
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: color.bg },
-        }}
-      >
-        <Stack.Screen name="Studio" component={PrivateStudioScreen} options={{ headerShown: false }} />
-        <Stack.Screen name="Composer" component={ComposerScreen} getId={composerRouteId}
-          options={{ title: "Creator Studio" }} />
-        <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: "Your account" }} />
-        <Stack.Screen name="Legal" component={LegalScreen} options={{ title: "Trust & community" }} />
-      </Stack.Navigator>
-    </NavigationContainer>;
-  }
   return (
     <NavigationContainer
       ref={navigation}
@@ -311,13 +284,8 @@ function NavigationContent() {
         }}
       >
         <Stack.Navigator
-          initialRouteName={
-            desktop
-              ? "Main"
-              : portalMode
-                ? studioEntry
-                : undefined
-          }
+          // Studio is the compact, swipeable Discover feed. Main is the wide Discover grid.
+          initialRouteName={session || guest ? (desktop ? "Main" : studioEntry) : undefined}
           screenOptions={{
             headerShown: !desktop,
             headerStyle: { backgroundColor: color.bg },

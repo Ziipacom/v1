@@ -80,39 +80,31 @@ def legacy_item(session, owner_id, title):
 
 
 @pytest.mark.parametrize('label', ['Younger teen', 'Older teen', 'Unknown youth'])
-def test_restricted_sessions_deny_unreviewed_public_features_by_default(suite, label):
-    headers = auth(label)
+def test_full_member_routes_are_shared_by_web_and_native(suite, label):
     client = suite.client
-    identifier = str(uuid4())
-    requests = [
-        ('GET', '/api/inbox/people?q=adult'), ('GET', '/api/inbox/conversations'),
-        ('GET', '/api/creator/profile/collections'), ('GET', '/api/creator/profile/followers'),
-        ('GET', f'/api/creator/items/{identifier}/comments'), ('GET', '/api/live/public'),
-        ('GET', '/api/live/config'), ('GET', '/api/store/listings'), ('GET', '/api/web3/config'),
-        ('GET', '/api/services/catalog'), ('GET', '/api/mobile/ads/android'),
-        ('GET', '/api/public/galleries/missing'), ('GET', '/api/notifications/activity'),
-        ('POST', '/api/editor/title/suggest'), ('POST', '/api/live/streams'),
-        ('POST', f'/api/creator/items/{identifier}/distribute'),
-        ('POST', f'/api/creator/profiles/{suite.people["Adult"]}/follow'),
-        ('POST', '/api/creator/profile/privacy'), ('POST', '/api/web3/challenge'),
-        ('POST', '/api/publishing/oauth/youtube/start'),
-    ]
-    for method, path in requests:
-        assert client.request(method, path, headers=headers, json={} if method == 'POST' else None).status_code == 403, path
-    assert client.get('/api/creator/%70rofile', headers=headers).status_code == 403
-    assert client.get('/api/me', headers=headers).json()['teen_restricted'] is True
-    assert client.get('/api/creator/bootstrap', headers=headers).json()['items'] == []
-    # Verify cookies are bounded to the identical policy.
+    for path in (
+        '/api/creator/bootstrap', '/api/creator/profile/collections', '/api/inbox/conversations',
+        '/api/live/config', '/api/web3/config', '/api/store/listings', '/api/mobile/ads/android',
+        '/api/os/projects', '/api/os/goals', '/api/os/library', '/api/os/workflows',
+        '/api/os/activity', '/api/notifications/activity',
+    ):
+        response = client.get(path, headers=auth(label))
+        assert response.status_code == 200, (path, response.text[:120])
+    assert client.get('/api/mobile/ads/android', headers=auth(label)).json() == {'enabled': False}
     client.cookies.set('ziipa_session', label)
-    assert client.get('/api/public/galleries/missing').status_code == 403
+    assert client.get('/api/creator/bootstrap').status_code == 200
+    assert client.get('/api/os/projects').status_code == 200
     client.cookies.clear()
+    assert client.get('/api/creator/bootstrap').status_code == 401
 
 
-def test_private_library_accepts_owned_drafts_and_never_exposes_other_media(suite):
+def test_private_library_accepts_owned_drafts_and_never_exposes_private_media(suite):
     client, teen, adult = suite.client, suite.people['Younger teen'], suite.people['Adult']
     with suite.factory() as session:
         own, own_media = legacy_item(session, teen, 'Previously public but now private')
-        outside, outside_media = legacy_item(session, adult, 'Public adult post')
+        session.get(creator.CreatorItem, own).visibility = 'draft'
+        outside, outside_media = legacy_item(session, adult, 'Private draft')
+        session.get(creator.CreatorItem, outside).visibility = 'draft'
         session.add(creator.CreatorPreferences(owner_id=teen, data={
             'saved': [outside], 'show_demos': True, 'profile': {'avatar_media_id': own_media}}))
         session.commit()
@@ -124,7 +116,7 @@ def test_private_library_accepts_owned_drafts_and_never_exposes_other_media(suit
     assert [draft['id'] for draft in state['drafts']] == [own]
     assert state['drafts'][0]['visibility'] == 'draft'
     assert all(state[key] == [] for key in ('items', 'feeds', 'community_feeds', 'connections', 'distributions'))
-    assert state['preferences']['saved'] == []
+    assert state['preferences']['saved'] == [outside]
     assert client.get(f'/api/creator/items/{own}', headers=headers).json()['visibility'] == 'draft'
     assert client.get(f'/api/creator/media/{own_media}', headers=headers).status_code == 307
     assert client.get(f'/api/creator/profile-images/{own_media}', headers=headers).content == b'owned-image'
@@ -133,8 +125,10 @@ def test_private_library_accepts_owned_drafts_and_never_exposes_other_media(suit
         assert client.get(path, headers=headers).status_code == 404
     draft = {'title': 'Owned draft', 'media_id': own_media}
     assert client.post('/api/creator/items', headers=headers, json=draft).status_code == 201
-    for patch in ({'visibility': 'published'}, {'distribution_targets': ['youtube']}, {'remix_of': outside}, {'price_cents': 10}):
-        assert client.post(f'/api/creator/items/{own}', headers=headers, json={**draft, **patch}).status_code == 403
+    published = client.post('/api/creator/items', headers=headers, json={**draft, 'visibility': 'published'})
+    assert published.status_code == 201 and published.json()['visibility'] == 'published'
+    assert client.get(f"/api/creator/items/{published.json()['id']}", headers=auth('Adult')).status_code == 404
+    assert client.post(f'/api/creator/items/{own}', headers=headers, json={**draft, 'remix_of': outside}).status_code == 409
     assert client.post('/api/creator/items', headers=headers, json={**draft, 'media_id': outside_media}).status_code == 404
     assert client.post(f'/api/creator/items/{own}', headers=headers, json={'title': 'Editable legacy draft'}).status_code == 200
     with suite.factory() as session:
@@ -181,8 +175,8 @@ def test_protections_allow_staff_feedback_privacy_and_scoped_cleanup(suite):
     forced = {'profile_visibility': 'private', 'discoverable': False,
               'personalized_feeds': False, 'marketing_emails': False}
     assert client.get('/api/account/privacy', headers=headers).json() == forced
-    assert client.post('/api/account/privacy', headers=headers, json={'profile_visibility': 'public',
-                       'discoverable': True, 'marketing_emails': True}).json() == forced
+    settings = {**forced, 'profile_visibility': 'public', 'discoverable': True}
+    assert client.post('/api/account/privacy', headers=headers, json=settings).json() == settings
     feedback = client.post('/api/inbox/feedback', headers=headers, json={
         'kind': 'comment', 'body': 'Please review my safety concern.', 'request_id': str(uuid4()),
     })
@@ -197,9 +191,7 @@ def test_protections_allow_staff_feedback_privacy_and_scoped_cleanup(suite):
     assert client.post(f'/api/live/streams/{uuid4()}/end', headers=headers, json={}).status_code == 404
     with suite.factory() as session:
         for operation in (_enforce_actor, public_action_owner):
-            with pytest.raises(HTTPException) as error:
-                operation(session, suite.people['Younger teen'])
-            assert error.value.status_code == 403
+            operation(session, suite.people['Younger teen'])
 
 
 def test_restricted_creator_can_upload_and_reopen_own_media(suite, monkeypatch, tmp_path):
@@ -238,3 +230,42 @@ def test_restricted_account_can_delete_age_receipt_and_revoke_sessions(suite, mo
         assert session.get(app.User, user_id) is None
         assert session.get(app.AccountAgeAttestation, user_id) is None
         assert session.get(app.User, suite.people['Adult']) is not None
+
+
+@pytest.mark.parametrize('label', ['Younger teen', 'Older teen', 'Unknown youth'])
+def test_discover_opens_for_every_account_without_releasing_private_data(suite, label):
+    client, me = suite.client, suite.people[label]
+    with suite.factory() as session:
+        author = suite.people['Adult']
+        post, media = legacy_item(session, author, 'Shared photo')
+        second, second_media = legacy_item(session, suite.people['Another adult'], 'Network post')
+        own, _ = legacy_item(session, me, 'My draft')
+        session.get(creator.CreatorItem, own).visibility = 'draft'
+        removed, removed_media = legacy_item(session, author, 'Removed')
+        session.get(creator.CreatorItem, removed).visibility = 'hidden'
+        muted, muted_media = legacy_item(session, author, 'A spoiler')
+        other = 'Younger teen' if label == 'Older teen' else 'Older teen'
+        private, private_media = legacy_item(session, suite.people[other], 'Private post')
+        session.add(creator.CreatorPreferences(owner_id=me, data={'muted_words': ['spoiler']}))
+        session.commit()
+    headers = auth(label)
+    def feed():
+        state = client.get('/api/creator/bootstrap', headers=headers).json()
+        assert all(row['creator_id'] == me for row in state['drafts'])
+        return {row['id'] for row in state['items']}
+    assert feed() == {post, second}
+    assert client.get(f'/api/creator/media/{media}', headers=headers).status_code == 307
+    for hidden in (removed_media, private_media):
+        assert client.get(f'/api/creator/media/{hidden}', headers=headers).status_code == 404
+    assert client.post('/api/safety/reports', headers=headers,
+                       json={'item_id': post, 'reason': 'spam'}).status_code == 201
+    assert client.post('/api/safety/block', headers=headers, json={'user_id': author}).status_code == 200
+    assert feed() == {second}
+    assert client.get(f'/api/creator/media/{media}', headers=headers).status_code == 404
+    with suite.factory() as session:
+        from account_services import state_for
+        state_for(session, session.get(app.User, suite.people['Another adult'])).privacy = {'discoverable': False}
+        session.commit()
+    assert feed() == set()
+    # Turning off discovery does not revoke direct access to a public profile.
+    assert client.get(f'/api/creator/media/{second_media}', headers=headers).status_code == 307

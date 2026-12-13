@@ -61,7 +61,7 @@ test("private editing accepts only this account's real drafts", () => {
   assert.equal(canEditPrivateCreation(draft, undefined), false);
 });
 
-test("restricted Studio deep links mount only private routes, and adult routes return on account switch", () => {
+test("all signed-in members get the same Discover navigation and deep links", () => {
   const source = readFileSync(new URL("../src/navigation.tsx", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -106,13 +106,17 @@ test("restricted Studio deep links mount only private routes, and adult routes r
   const screens = (value: any) => nodes(value).filter((node) => node.type === "Screen").map((node) => node.props.name);
 
   const restricted = exported.testEntry();
-  assert.equal(restricted.props.linking, undefined);
-  assert.deepEqual(screens(restricted), ["Studio", "Composer", "Settings", "Legal"]);
-  assert.ok(!nodes(restricted).some((node) => node.type === "DesktopShell" || node.type === "NotificationBridge"));
-
   user = { id: 2, age_band: "18+", teen_restricted: false };
   const adult = exported.testEntry();
   assert.notEqual(adult.key, restricted.key);
+  for (const age_band of ["13-15", "16-17", "unknown"]) {
+    user = { id: 3, age_band, teen_restricted: true };
+    const member = exported.testEntry();
+    assert.deepEqual(screens(member), screens(adult));
+    assert.ok(screens(member).includes("Main") && screens(member).includes("Studio"));
+    assert.ok(nodes(member).some((node) => node.type === "NotificationBridge"));
+    assert.equal(member.props.linking.getStateFromPath(fakeWindow.location.search).routes[0].name, "Utility");
+  }
   assert.equal(adult.props.linking.getStateFromPath(fakeWindow.location.search).routes[0].name, "Utility");
   assert.ok(screens(adult).includes("Store"));
   assert.ok(screens(adult).includes("Inbox"));

@@ -27,11 +27,10 @@ export default function PrivacyPage() {
           recovery, and account support.
         </p>
         <p>
-          Ziipa uses your date of birth to check eligibility and set up account
-          protections. We retain your age range, the policy version you accepted,
-          and when you confirmed it. Teen accounts use private Studio tools and
-          can report concerns to Ziipa. Public sharing, direct messages, ads,
-          purchases, and wallet features are restricted to adult accounts.
+          We record the version of the terms you accept and when you create your
+          account. Sign-up and sign-in do not ask for your birth date. If you
+          previously confirmed your age, we retain the age range and the date
+          of confirmation. Your birth date was not saved.
         </p>
         <p>
           Media OS saves income and expense entries you add to your ledger.

@@ -487,13 +487,13 @@ test("native wallet allows proofs only and web permits explicit testnet transact
   }
 });
 
-test("limited auth routes stale registration links to sign-in while public registration checks eligibility first", async () => {
+test("limited auth routes stale registration links to sign-in while public registration uses linked policies on submit", async () => {
   for (const internal of [true, false]) {
     const slots: any[] = [];
     let cursor = 0;
-    const signedIn: any[] = [],
+    const signedIn: any[] = [], opened: string[] = [],
       navigated: any[] = [];
-    const jsx = (type: any, props: any) => ({ type, props });
+    const jsx = (type: any, props: any) => typeof type === "function" ? type(props) : ({ type, props });
     const flat = (value: any): any[] =>
       Array.isArray(value)
         ? value.flatMap(flat)
@@ -530,7 +530,7 @@ test("limited auth routes stale registration links to sign-in while public regis
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
         if (name === "react-native")
           return new Proxy(
-            { Platform: { OS: internal ? "ios" : "android" } },
+            { Platform: { OS: internal ? "ios" : "android" }, Linking: { openURL: async (url: string) => opened.push(url) } },
             {
               get: (target, key) =>
                 key in target
@@ -556,14 +556,19 @@ test("limited auth routes stale registration links to sign-in while public regis
     );
     const navigation = { navigate: (...args: any[]) => navigated.push(args) };
     const welcome = flat(exports.WelcomeScreen({ navigation }));
-    welcome
-      .find(
-        (node) =>
-          node.props.title ===
-          (internal ? "Sign in" : "Get started"),
-      )!
-      .props.onPress();
-    assert.equal(navigated[0][1].register, !internal);
+    const welcomeLinks = welcome.filter(node => node.props.accessibilityRole === "link");
+    assert.equal(welcome.filter(node => node.props.title === "Sign in").length, 1);
+    assert.equal(welcome.filter(node => node.props.title === "Register").length, 1);
+    for (const link of welcomeLinks) link.props.onPress();
+    assert.deepEqual([...navigated], ["terms", "community", "privacy"].map(kind => ["Legal", { kind }]));
+    navigated.length = 0;
+    welcome.find(node => node.props.title === "Sign in")!.props.onPress();
+    welcome.find(node => node.props.title === "Register")!.props.onPress();
+    assert.deepEqual(navigated[0], ["Login", { register: false }]);
+    if (internal) assert.deepEqual(opened, ["https://ziipa.com/portal?mode=register"]);
+    else assert.deepEqual(navigated[1], ["Login", { register: true }]);
+    navigated.length = 0;
+    slots.length = 0; // Welcome and Login have separate React hook state.
     const render = () => {
       cursor = 0;
       return flat(
@@ -574,7 +579,10 @@ test("limited auth routes stale registration links to sign-in while public regis
       );
     };
     let nodes = render();
-    assert.equal(nodes.some((node) => node.type === "AgeOnboarding"), !internal);
+    assert.ok(!nodes.some((node) => node.type === "AgeOnboarding" || node.props.accessibilityRole === "checkbox"));
+    const links = nodes.filter((node) => node.props.accessibilityRole === "link");
+    for (const link of links) link.props.onPress();
+    assert.deepEqual([...navigated], ["terms", "community", "privacy"].map(kind => ["Legal", { kind }]));
     assert.equal(nodes.some((node) => node.props.label === "Your name"), !internal);
     if (internal) {
       assert.equal(
@@ -607,23 +615,14 @@ test("limited auth routes stale registration links to sign-in while public regis
         ["owner@example.test", "synthetic-signin", undefined],
       ]);
     } else {
-      assert.ok(!nodes.some((node) => node.props.title === "Create my account"));
-      const declaration = {
-        eligibility_contract: "eligibility-v2",
-        date_of_birth: "2009-12-11",
-        accepted_policies: true,
-        policy_version: "2026-12-11",
-      };
       nodes.find((node) => node.props.label === "Your name")!.props.onChangeText("Creator");
       nodes.find((node) => node.props.label === "Email address")!.props.onChangeText("creator@example.test");
       nodes.find((node) => node.props.label === "Password · at least 12 characters")!.props.onChangeText("synthetic-password");
       nodes = render();
-      const agreement = nodes.find((node) => node.type === "AgeOnboarding")!;
-      assert.equal(agreement.props.actionTitle, "Create my account");
-      await agreement.props.onContinue(declaration);
+      nodes.find((node) => node.props.testID === "auth-submit")!.props.onPress();
       await new Promise<void>((resolve) => setImmediate(resolve));
       assert.deepEqual(signedIn, [
-        ["creator@example.test", "synthetic-password", { name: "Creator", declaration }],
+        ["creator@example.test", "synthetic-password", { name: "Creator" }],
       ]);
     }
   }

@@ -111,7 +111,6 @@ import {
 } from "../lib/auto-captions";
 import { audioCreationSource, isStudioMediaCategory, sourceMintItem } from "../lib/editor-source";
 import { inCreativeWorld, parseEditing, parsePrice } from "../lib/domain";
-import { canEditPrivateCreation, requiresPrivateWorkspace } from "../lib/age-eligibility";
 import {
   rememberLocalMedia,
   forgetLocalMedia,
@@ -162,16 +161,11 @@ export function ComposerScreen({
     savePreviewDraft,
     recordSavedItem,
   } = useZiipa();
-  const privateWorkspace = requiresPrivateWorkspace(session?.user);
   const routeItem = route.params?.item;
-  const existing = routeItem?.category === "nft" ||
-    (privateWorkspace && !canEditPrivateCreation(routeItem, session?.user.id))
-    ? undefined : routeItem;
+  const existing = routeItem?.category === "nft" ? undefined : routeItem;
   const persistedId = useRef(existing?.id);
-  const remix = privateWorkspace || route.params?.remix?.category === "nft" ? undefined : route.params?.remix;
-  const steps = privateWorkspace
-    ? editorSteps.filter(({ name }) => name !== "Share" && name !== "Audio")
-    : editorSteps;
+  const remix = route.params?.remix?.category === "nft" ? undefined : route.params?.remix;
+  const steps = editorSteps;
   const [overlayConfig, setOverlayConfig] = useState<unknown>(null);
   const [overlayConfigStatus, setOverlayConfigStatus] = useState<
     "checking" | "unavailable" | "unsupported" | "ready"
@@ -209,8 +203,8 @@ export function ComposerScreen({
   }, [reloadOverlayConfig]);
   const advancedOverlaysSupported =
     guest || overlayLayoutSupported(overlayConfig);
-  const originalUpload = !privateWorkspace && !guest && session ? route.params?.upload : undefined;
-  const seedCategory = privateWorkspace ? undefined : remix?.category || route.params?.category;
+  const originalUpload = !guest && session ? route.params?.upload : undefined;
+  const seedCategory = remix?.category || route.params?.category;
   const [category, setCategory] = useState<Category>(
     existing?.category || (isStudioMediaCategory(seedCategory) ? seedCategory : "music"),
   );
@@ -729,7 +723,7 @@ export function ComposerScreen({
   const autofill = useCreationAutofill({
     sourceKey: copySourceKey,
     visual: photoIndex === 0 && !!canvas.content_type && /^(image|video)\//.test(canvas.content_type),
-    disabled: privateWorkspace || busy || !focused,
+    disabled: busy || !focused,
     needsCopy: copyController.current.needs(copySourceKey, { title, description }),
     capture: titleCapture,
     onFill: (copy) => {
@@ -855,11 +849,11 @@ export function ComposerScreen({
       );
       return;
     }
-    if (visibility === "published" && (privateWorkspace || guest || publishRestriction)) return;
+    if (visibility === "published" && (guest || publishRestriction)) return;
     const publishingToZiipaOnly = visibility === "published" && deliveryNeedsReview && targets.length > 0;
     const saveTargets = visibility === "published"
       ? creationPublishTargets(targets, deliveryNeedsReview)
-      : privateWorkspace ? [] : targets;
+      : targets;
     if (
       visibility === "published" &&
       saved?.visibility === "published" &&
@@ -1134,7 +1128,7 @@ export function ComposerScreen({
               ...parsed,
               caption_source_cues: sourceCaptionTrack,
               price_cents,
-              remix_of: privateWorkspace ? null : remix?.id || existing?.remix_of || null,
+              remix_of: remix?.id || existing?.remix_of || null,
               overlays: canvas.overlays || [],
               timeline: canvas.timeline,
               visual_effect: visualEffect,
@@ -1353,7 +1347,7 @@ export function ComposerScreen({
       }}
     >
       <EditorPreview
-        titleCapture={privateWorkspace ? undefined : titleCapture}
+        titleCapture={titleCapture}
         item={photoPreview}
         paused={paused}
         muted={muted}
@@ -1614,7 +1608,7 @@ export function ComposerScreen({
   );
   const inspector = (
     <View style={{ padding: 20, gap: 16 }}>
-      {!privateWorkspace && (saved || existing)?.remix_of && (
+      {(saved || existing)?.remix_of && (
         <RemixProjectStatus
           item={(saved || existing)!}
           unsavedKey={unsaved ? `${fingerprint}:${captionDraftPending}` : null}
@@ -1649,7 +1643,7 @@ export function ComposerScreen({
             onChange={changeTitle}
             disabled={busy}
             autofill={autofill}
-            showAutofill={!privateWorkspace && !guest && !canvas.content_type?.startsWith("audio/")}
+            showAutofill={!guest && !canvas.content_type?.startsWith("audio/")}
           />
           <Field label="Description" value={description} onChangeText={changeDescription}
             multiline maxLength={3000} editable={!busy} placeholder="Describe your creation" />
@@ -1751,7 +1745,6 @@ export function ComposerScreen({
                   }}
                 />
               </View>
-              {!privateWorkspace && (
               <View style={{ flex: 1 }}>
                 <Action
                   title="AI Creation"
@@ -1765,9 +1758,7 @@ export function ComposerScreen({
                   }}
                 />
               </View>
-              )}
             </View>
-            {!privateWorkspace && <>
             <Text style={styles.small}>
               Create instrumental music or narration, listen to it, then choose
               what to add to your creation.
@@ -1787,7 +1778,6 @@ export function ComposerScreen({
                 Create a live broadcast
               </Text>
             </Pressable>
-            </>}
           </View>
         </>
       )}
@@ -1858,7 +1848,7 @@ export function ComposerScreen({
           onCaption={(value) =>
             applyEdit({ caption: value, sourceCaptionTrack: null })
           }
-          captionTools={privateWorkspace ? undefined : (
+          captionTools={(
             <EditorAutoCaptions
               itemId={
                 mediaId
@@ -1913,7 +1903,7 @@ export function ComposerScreen({
           )}
         />
       </View>
-      {!privateWorkspace && tab === "Audio" && (
+      {tab === "Audio" && (
         <MusicWorkspace
           purpose={musicPurpose}
           busy={busy}
@@ -2008,11 +1998,11 @@ export function ComposerScreen({
             onChange={changeTitle}
             disabled={busy}
             autofill={autofill}
-            showAutofill={!privateWorkspace && !guest && !canvas.content_type?.startsWith("audio/")}
+            showAutofill={!guest && !canvas.content_type?.startsWith("audio/")}
           />
           <View style={[styles.row, { flexWrap: "wrap" }]}>
             {worlds.filter((w) =>
-              isStudioMediaCategory(w.id) && (!privateWorkspace || w.id !== "live")
+              isStudioMediaCategory(w.id)
             ).map((w) => (
               <Pill
                 key={w.id}
@@ -2039,7 +2029,6 @@ export function ComposerScreen({
             maxLength={490}
             editable={!busy}
           />
-          {!privateWorkspace && (
             <Field
               label="City (optional)"
               value={city}
@@ -2047,7 +2036,6 @@ export function ComposerScreen({
               maxLength={80}
               editable={!busy}
             />
-          )}
           {category === "store" && (
             <Field
               label="Listing price (USD) · no checkout"
@@ -2060,7 +2048,7 @@ export function ComposerScreen({
           )}
         </>
       )}
-      {!privateWorkspace && tab === "Share" && (
+      {tab === "Share" && (
         <>
           <Text style={[styles.heading, { fontSize: 19 }]}>
             Share your creation
@@ -2230,8 +2218,7 @@ export function ComposerScreen({
             secondary
             disabled={busy || rechecking}
             onPress={() => {
-              if (privateWorkspace) navigation.navigate("Studio");
-              else navigation.navigate("CreatorStudio", { tab: "library" });
+              navigation.navigate("CreatorStudio", { tab: "library" });
             }}
           />
           {recheckCandidates.map((item) => (
@@ -2247,7 +2234,7 @@ export function ComposerScreen({
                   ? new Date(item.created_at).toLocaleString()
                   : item.id}
               </Text>
-              {!privateWorkspace && <Action
+              <Action
                 title="Review matching creation"
                 secondary
                 disabled={rechecking || busy}
@@ -2257,7 +2244,7 @@ export function ComposerScreen({
                     category: item.category,
                   })
                 }
-              />}
+              />
               <Action
                 title="Use this saved creation"
                 icon={Check}
@@ -2268,7 +2255,7 @@ export function ComposerScreen({
           ))}
         </View>
       ) : null}
-      {!privateWorkspace && saved && tab === "Share" && (
+      {saved && tab === "Share" && (
         <>
           <Notice
             text={
@@ -2360,7 +2347,6 @@ export function ComposerScreen({
               }
             />
           )}
-          {!privateWorkspace && (
           <Action
             title="Publish"
             icon={ChevronRight}
@@ -2375,9 +2361,8 @@ export function ComposerScreen({
               setTab("Share");
             }}
           />
-          )}
         </>
-      ) : !privateWorkspace && tab === "Share" ? (
+      ) : tab === "Share" ? (
         <>
           {!guest && publishRestriction === "category" && (
             <>
@@ -2462,7 +2447,7 @@ export function ComposerScreen({
     </View>
   );
   const assistantBottom = desktop ? 18 : Math.max(10, insets.bottom);
-  const assistantClearance = assistantBottom + (privateWorkspace ? 16 : 66);
+  const assistantClearance = assistantBottom + 66;
   return (
     <KeyboardAvoidingView
       style={styles.screen}
@@ -2564,7 +2549,7 @@ export function ComposerScreen({
           </ScrollView>
         </View>
       )}
-      {!privateWorkspace && focused && !recorderMode && (
+      {focused && !recorderMode && (
         <AutomationAgentDock
           key={session?.access_token || "guest"}
           routeKey={route.key}

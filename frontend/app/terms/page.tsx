@@ -15,8 +15,7 @@ export default function TermsPage() {
         <h2>Your account</h2>
         <p>
           You must be at least 13 to use Ziipa and meet any higher minimum age
-          or guardian requirements that apply where you live. Ziipa uses age
-          checks to set up the right features and protections for your account.
+          or guardian requirements that apply where you live. By creating an account, you agree to these Terms of Use and the Community Rules.
         </p>
         <p>
           Use accurate account information, keep your sign-in details private,

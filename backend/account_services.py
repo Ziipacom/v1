@@ -181,10 +181,6 @@ def reset_password(data: ResetInput, session: Session = Depends(db)):
 
 @router.get('/api/account/privacy')
 def get_privacy(user: User = Depends(current_user), session: Session = Depends(db)):
-    from age_policy import is_restricted
-    from teen_access import PRIVATE_PRIVACY
-    if is_restricted(session, user):
-        return dict(PRIVATE_PRIVACY)
     row = state_for(session, user)
     session.commit()
     return PrivacyInput(**(row.privacy or {})).model_dump()
@@ -192,19 +188,21 @@ def get_privacy(user: User = Depends(current_user), session: Session = Depends(d
 
 @router.post('/api/account/privacy', dependencies=[Depends(guard)])
 async def update_privacy(data: PrivacyInput, user: User = Depends(current_user), session: Session = Depends(db)):
-    from age_policy import is_restricted
     from creator import _locked_preferences, CreatorPreferences
-    from teen_access import PRIVATE_PRIVACY
+    from age_policy import access_band
+    before = access_band(session, user)
     prefs = _locked_preferences(session, user)
-    if is_restricted(session, user):
-        data = data.model_copy(update=PRIVATE_PRIVACY)
+    # A privacy change in another session must never be overwritten by a
+    # stale public form while waiting for the lock.
+    if before != access_band(session, user):
+        raise HTTPException(409, 'Account settings changed. Refresh before saving.')
     if prefs is None:
         prefs = CreatorPreferences(owner_id=user.id, data={}); session.add(prefs)
     if data.profile_visibility != 'public' or not data.discoverable:
         from live_api import end_live_for_privacy
         await end_live_for_privacy(user.id, session)
     state_for(session, user).privacy = data.model_dump()
-    prefs.data = {**(prefs.data or {}), 'profile_privacy_revision': (prefs.data or {}).get('profile_privacy_revision', 0) + 1}
+    prefs.data = {**(prefs.data or {}), 'profile_audience_selected': True, 'profile_privacy_revision': (prefs.data or {}).get('profile_privacy_revision', 0) + 1}
     session.commit()
     return data.model_dump()
 

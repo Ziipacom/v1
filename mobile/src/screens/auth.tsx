@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   ImageBackground,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -18,13 +19,29 @@ import { Action, Field, Logo, Notice } from "../components/ui";
 import { useZiipa } from "../provider";
 import { demoEnabled, limitedStoreBeta } from "../lib/config";
 import { request } from "../lib/api";
-import { AgeOnboarding } from "../components/age-onboarding";
-import type { AgeDeclaration } from "../lib/age-eligibility";
+
+const policyLink = { color: color.text, textDecorationLine: "underline" as const };
+
+function PolicyNotice({ open }: { open: (kind: RootStack["Legal"]["kind"]) => void }) {
+  return (
+    <Text style={[styles.small, { textAlign: "center", fontSize: 12, lineHeight: 18, maxWidth: 360, alignSelf: "center" }]}>
+      By continuing, you agree to Ziipa’s{" "}
+      <Text accessibilityRole="link" style={policyLink}
+        onPress={() => open("terms")}>Terms of Use</Text> and{" "}
+      <Text accessibilityRole="link" style={policyLink}
+        onPress={() => open("community")}>Community Rules</Text>{" "}
+      and acknowledge our{" "}
+      <Text accessibilityRole="link" style={policyLink}
+        onPress={() => open("privacy")}>Privacy Policy</Text>.
+    </Text>
+  );
+}
 
 export function WelcomeScreen({
   navigation,
 }: NativeStackScreenProps<RootStack, "Welcome">) {
   const { enterGuest } = useZiipa();
+  const [openError, setOpenError] = useState("");
   return (
     <View style={styles.screen}>
       <ImageBackground
@@ -37,55 +54,61 @@ export function WelcomeScreen({
           style={{ flex: 1 }}
         >
           <SafeAreaView style={{ flex: 1 }}>
-            <View style={{ padding: 25 }}>
-              <Logo width={125} />
-            </View>
-            <View style={{ flex: 1 }} />
-            <View style={{ padding: 26, gap: 22 }}>
-              <View style={styles.row}>
-                <Sparkles color={color.lime} size={16} />
-                <Text style={styles.eyebrow}>
-                  ONE WORLD. ENDLESS POSSIBILITIES.
-                </Text>
+            <ScrollView contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={false}>
+              <View style={{ padding: 25 }}>
+                <Logo width={125} />
               </View>
-              <Text style={[styles.title, { fontSize: 48, lineHeight: 50 }]}>
-                A world{"\n"}of <Text style={{ color: "#BA92FF" }}>yours.</Text>
-              </Text>
-              <Text style={styles.body}>
-                Find your people. Share your creativity. Explore video, music,
-                and your next obsession.
-              </Text>
-              <Action
-                title={limitedStoreBeta ? "Sign in" : "Get started"}
-                icon={ArrowUpRight}
-                onPress={() => navigation.navigate("Login", { register: !limitedStoreBeta })}
-              />
-              <Action
-                secondary
-                title="I already have an account"
-                onPress={() =>
-                  navigation.navigate("Login", { register: false })
-                }
-              />
-              {demoEnabled && (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={enterGuest}
-                  style={[
-                    styles.row,
-                    { justifyContent: "center", minHeight: 44 },
-                  ]}
-                >
-                  <Play size={15} color={color.muted} />
-                  <Text style={styles.small}>Explore the sample app</Text>
-                </Pressable>
-              )}
-              <Text
-                style={[styles.small, { textAlign: "center", fontSize: 11 }]}
-              >
-                Your Ziipa account works across the portal and mobile app.
-              </Text>
-            </View>
+              <View style={{ flex: 1 }} />
+              <View style={{ padding: 26, gap: 22 }}>
+                <View style={styles.row}>
+                  <Sparkles color={color.lime} size={16} />
+                  <Text style={styles.eyebrow}>
+                    ONE WORLD. ENDLESS POSSIBILITIES.
+                  </Text>
+                </View>
+                <Text style={[styles.title, { fontSize: 48, lineHeight: 50 }]}>
+                  A world{"\n"}of <Text style={{ color: "#BA92FF" }}>yours.</Text>
+                </Text>
+                <Text style={styles.body}>
+                  Find your people. Share your creativity. Explore video, music,
+                  and your next obsession.
+                </Text>
+                <Action
+                  title="Sign in"
+                  icon={ArrowUpRight}
+                  onPress={() => navigation.navigate("Login", { register: false })}
+                />
+                <Action
+                  secondary
+                  title="Register"
+                  onPress={() => {
+                    if (!limitedStoreBeta) {
+                      navigation.navigate("Login", { register: true });
+                      return;
+                    }
+                    // Legacy sign-in-only beta builds have no native registration API.
+                    setOpenError("");
+                    void Linking.openURL("https://ziipa.com/portal?mode=register")
+                      .catch(() => setOpenError("Couldn’t open registration. Please try again."));
+                  }}
+                />
+                {!!openError && <Notice text={openError} error />}
+                {demoEnabled && (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={enterGuest}
+                    style={[
+                      styles.row,
+                      { justifyContent: "center", minHeight: 44 },
+                    ]}
+                  >
+                    <Play size={15} color={color.muted} />
+                    <Text style={styles.small}>Explore the sample app</Text>
+                  </Pressable>
+                )}
+                <PolicyNotice open={(kind) => navigation.navigate("Legal", { kind })} />
+              </View>
+            </ScrollView>
           </SafeAreaView>
         </LinearGradient>
       </ImageBackground>
@@ -105,8 +128,8 @@ export function LoginScreen({
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const { authenticate } = useZiipa();
-  async function submit(declaration?: AgeDeclaration) {
-    if (register && !declaration) return;
+  async function submit() {
+    if (busy) return;
     if (
       !email.trim() ||
       !password ||
@@ -122,7 +145,7 @@ export function LoginScreen({
     setError("");
     try {
       setStatus("");
-      const outcome = await authenticate(email, password, register && declaration ? { name, declaration } : undefined);
+      const outcome = await authenticate(email, password, register ? { name } : undefined);
       if (outcome) {
         setRegister(false);
         setPassword("");
@@ -194,16 +217,13 @@ export function LoginScreen({
           </Pressable>
         </View>
         {!!error && <Notice text={error} error />}
-        {register ? (
-          <AgeOnboarding
-            actionTitle="Create my account"
-            busy={busy}
-            onContinue={submit}
-            onPolicy={(kind) => navigation.navigate("Legal", { kind })}
-          />
-        ) : (
-          <Action testID="auth-submit" title="Sign in" onPress={() => void submit()} busy={busy} />
-        )}
+        <Action
+          testID="auth-submit"
+          title={register ? "Create account" : "Sign in"}
+          onPress={() => void submit()}
+          busy={busy}
+        />
+        <PolicyNotice open={(kind) => navigation.navigate("Legal", { kind })} />
         {!register && (
           <Action
             secondary

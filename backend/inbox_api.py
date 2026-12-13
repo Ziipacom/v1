@@ -172,9 +172,9 @@ def conversations(response: Response, user: User = Depends(current_user), sessio
     quotes = quoted_messages(session, [row[0] for row in rows])
     output = []
     from age_policy import restricted_user_ids
-    restricted_ids = restricted_user_ids(session, (peer.id for _, peer, _ in rows))
+    hidden = restricted_user_ids(session, (peer.id for _, peer, _ in rows))
     for message, peer, preferences in rows:
-        if peer.id in restricted_ids:
+        if peer.id in hidden:
             continue
         theirs = creator.PreferencesInput(**preferences.data) if preferences else creator.PreferencesInput()
         if user.id in theirs.blocked_user_ids or user.name in theirs.blocked_creators:

@@ -210,23 +210,6 @@ function MobileDiscoverScreen({
             <SlidersHorizontal size={16} color={color.muted} />
           </Pressable>
         </View>
-        {discovery.networkCount > 0 && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Browse imported public posts in Discover"
-            onPress={() => navigation.navigate("Studio")}
-            style={{
-              alignSelf: "center",
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-            }}
-          >
-            <Text style={[styles.small, { fontSize: 11 }]}>
-              Ziipa + {discovery.networkCount} connected-network public posts in
-              Discover
-            </Text>
-          </Pressable>
-        )}
       </View>
       <CategoryDock
         selected={category}
