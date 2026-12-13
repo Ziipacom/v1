@@ -86,6 +86,7 @@ export default function AccountDeletion() {
                 <Link href="/network-imports">How public network imports use data</Link>
               </p>
               <form
+                method="post"
                 className="ziipa-form"
                 onSubmit={submit}
                 style={{ marginTop: 25 }}

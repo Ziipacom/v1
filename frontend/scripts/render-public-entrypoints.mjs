@@ -1,4 +1,4 @@
-// Serve these two anonymous HTML documents as Workers Static Assets. Rendering
+// Render only anonymous entry pages and public policies as Workers Static Assets. Rendering
 // the entire React tree on every visit can exhaust the free Worker CPU budget.
 // The portal reads the session and URL in a client effect after hydration.
 import { writeFile } from 'node:fs/promises';
@@ -8,6 +8,12 @@ import { resolve } from 'node:path';
 const documents = [
   ['/', 'index.html', 'Ziipa', '<main'],
   ['/portal', 'portal.html', 'Creator portal', 'Opening Ziipa'],
+  ['/terms', 'terms.html', 'Ziipa Terms of Use', 'Your account'],
+  ['/privacy', 'privacy.html', 'Ziipa Privacy Policy', 'Information Ziipa uses'],
+  ['/community', 'community.html', 'Ziipa Community Rules', 'Live broadcasts'],
+  ['/network-imports', 'network-imports.html', 'How public imports use data', 'Storage and retention'],
+  // Only the initial empty form is static. Authenticated operations stay on the API.
+  ['/account-deletion', 'account-deletion.html', 'Delete your Ziipa account', 'Type DELETE to confirm'],
 ];
 
 export async function renderPublicEntrypoints(worker, output) {
@@ -31,6 +37,12 @@ export async function renderPublicEntrypoints(worker, output) {
     if (!html.includes(title) || !html.includes(marker) || !html.includes('/_next/')
         || !/<\/html>\s*$/i.test(html) || /(?:localhost|127\.0\.0\.1):\d+|data-dgst=|__next_error__/i.test(html)) {
       throw new Error('Incomplete anonymous document for ' + path);
+    }
+    if (path !== '/' && path !== '/portal' && !html.includes('mailto:ziipaziipa@gmail.com')) {
+      throw new Error('Missing public support link for ' + path);
+    }
+    if (path === '/account-deletion' && !/<form\b[^>]*method="post"/i.test(html)) {
+      throw new Error('The deletion form must not put credentials into the URL.');
     }
     rendered.push([file, html]);
   }
